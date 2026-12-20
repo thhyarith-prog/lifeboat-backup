@@ -479,7 +479,7 @@ class Lifeboat_Mega extends Lifeboat_Destination {
 			$session['url'] = '';
 			$this->fail( $r, __( 'Download', 'lifeboat-backup' ) );
 		}
-		file_put_contents( $local, self::ctr( $r['body'], $key, $nonce, $start ), FILE_APPEND ); // phpcs:ignore
+		self::append( $local, $start, self::ctr( $r['body'], $key, $nonce, $start ) );
 		$session['offset'] = $start + strlen( $r['body'] );
 		return $session['offset'] >= $size;
 	}

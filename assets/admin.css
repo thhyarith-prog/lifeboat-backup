@@ -218,13 +218,6 @@ html[lang^="km"] .lifeboat { line-height: 1.6; }
 .lb-where { display: flex; flex-direction: column; gap: 6px; }
 .lb-place { white-space: nowrap; }
 .lb-place.is-bad { color: var(--lb-bad); }
-.lb-dl { display: inline-block; position: relative; }
-.lb-dl summary { list-style: none; }
-.lb-dl summary::-webkit-details-marker { display: none; }
-.lb-dl > div { position: absolute; right: 0; z-index: 10; margin-top: 4px; background: #fff; border: 1px solid var(--lb-line); border-radius: var(--lb-r-card); box-shadow: none; padding: 6px; min-width: 260px; text-align: left; }
-.lifeboat .lb-dl a { display: flex; justify-content: space-between; gap: 12px; padding: 7px 9px; border-radius: var(--lb-r-control); text-decoration: none; color: var(--lb-ink); }
-.lb-dl a:hover { background: var(--lb-soft); }
-.lb-dl a small { color: var(--lb-muted); }
 
 /* ------------------------------------------------------------------ dialog */
 .lb-dialog { border: 1px solid var(--lb-line); border-radius: var(--lb-r-panel); padding: 24px; width: min(540px, calc(100vw - 32px)); box-shadow: none; font-family: var(--lb-font); color: var(--lb-text); }
@@ -325,3 +318,9 @@ html[lang^="km"] .lifeboat { line-height: 1.6; }
 .lifeboat .lb-pick input:focus-visible + span, .lifeboat .lb-mode:has(input:focus-visible) { outline: 2px solid #4f46e5; outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .lifeboat *, .lifeboat *::before, .lifeboat *::after { transition: none !important; animation: none !important; } }
 .lifeboat .lb-save { position: sticky; bottom: 0; z-index: 5; margin: 16px -2px 0; padding: 12px 2px; background: #f5f5f4; border-top: 1px solid var(--lb-line); }
+
+/* Restore from a file */
+.lb-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.lb-head h2 { margin: 0; }
+.lb-import__state p { margin: 0 0 12px; }
+.lb-import__state.is-error p { color: var(--lb-bad); font-weight: 600; }

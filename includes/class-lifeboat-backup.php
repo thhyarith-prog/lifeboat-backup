@@ -75,6 +75,9 @@ class Lifeboat_Backup {
 				case 'manifest':
 					self::manifest( $job, $deadline );
 					break;
+				case 'pack':
+					self::pack( $job, $deadline );
+					break;
 				case 'upload':
 					self::upload( $job, $deadline );
 					if ( ! empty( $job['retry_at'] ) ) {
@@ -511,19 +514,85 @@ class Lifeboat_Backup {
 		if ( ! empty( $job['vault'] ) ) {
 			$manifest['encryption'] = array_diff_key( $job['vault'], array( 'key' => 1 ) );
 		}
+		if ( self::can_pack( $job, $dir ) ) {
+			$job['bundle']      = Lifeboat_Bundle::name( $job['id'] );
+			$manifest['bundle'] = $job['bundle'];
+			// Kept under a hidden name until the single file is complete.
+			Lifeboat_Util::write_json( $dir . '/.manifest.json', $manifest );
+			$job['pack'] = array();
+			$job['step'] = 'pack';
+			return;
+		}
 		Lifeboat_Util::write_json( $dir . '/manifest.json', $manifest );
+		self::register( $job, $manifest );
+	}
+
+	/** Can (and should) this backup become one file? */
+	private static function can_pack( array &$job, $dir ) {
+		if ( ! Lifeboat_Settings::get( 'one_file' ) || ! Lifeboat_Bundle::supported() ) {
+			return false;
+		}
+		$largest = 0;
+		foreach ( $job['parts'] as $p ) {
+			$largest = max( $largest, (int) $p['size'] );
+		}
+		if ( $largest > Lifeboat_Bundle::ENTRY_MAX ) {
+			$job['warnings'][] = __( 'This backup was kept as several files because one of its archives is larger than 8 GB.', 'lifeboat-backup' );
+			return false;
+		}
+		$free = function_exists( 'disk_free_space' ) ? @disk_free_space( $dir ) : false; // phpcs:ignore
+		if ( false !== $free && $free < $largest + 52428800 ) {
+			// A backup in several files is better than no backup.
+			$job['warnings'][] = sprintf( __( 'This backup was kept as several files because the server has only %s of disk space left.', 'lifeboat-backup' ), Lifeboat_Util::bytes( $free ) );
+			return false;
+		}
+		return true;
+	}
+
+	/** Put the manifest and every archive into one file. */
+	private static function pack( array &$job, $deadline ) {
+		$dir  = self::dir( $job );
+		$done = Lifeboat_Bundle::pack_step(
+			$job['pack'],
+			$dir,
+			$job['bundle'],
+			$job['parts'],
+			$deadline,
+			'easy' === $job['mode'],
+			function () use ( &$job ) {
+				Lifeboat_Runner::save( $job );
+			}
+		);
+		$total = 0;
+		foreach ( $job['parts'] as $p ) {
+			$total += (int) $p['size'];
+		}
+		$job['message'] = sprintf( __( 'Making one backup file… %d%%', 'lifeboat-backup' ), $total ? (int) min( 100, 100 * $job['pack']['size'] / $total ) : 100 );
+		$job['percent'] = 85;
+		if ( ! $done ) {
+			return;
+		}
+		if ( is_file( $dir . '/.manifest.json' ) ) {
+			rename( $dir . '/.manifest.json', $dir . '/manifest.json' ); // phpcs:ignore
+		}
+		unset( $job['pack'] );
+		self::register( $job, Lifeboat_Util::read_json( $dir . '/manifest.json' ) );
+	}
+
+	/** List the finished backup and queue its uploads. */
+	private static function register( array &$job, array $manifest ) {
 		$entry                  = Lifeboat_History::entry_from_manifest( $manifest );
 		$entry['status']        = 'uploading';
-		$entry['manifest_size'] = filesize( $dir . '/manifest.json' );
+		$entry['manifest_size'] = filesize( self::dir( $job ) . '/manifest.json' );
 		Lifeboat_History::put( $entry );
 
-		// Upload queue: every part, then the manifest last (its presence marks a complete remote backup).
+		// Upload queue: the single file, or every part and then the manifest (its presence marks a complete remote backup).
+		$files = empty( $job['bundle'] ) ? array_merge( array_keys( $job['parts'] ), array( 'manifest.json' ) ) : array( $job['bundle'] );
 		$queue = array();
 		foreach ( $job['destinations'] as $d ) {
-			foreach ( array_keys( $job['parts'] ) as $name ) {
+			foreach ( $files as $name ) {
 				$queue[] = array( $d, $name );
 			}
-			$queue[] = array( $d, 'manifest.json' );
 		}
 		$job['upload']['queue'] = $queue;
 		$job['step']            = $queue ? 'upload' : 'retention';
@@ -531,7 +600,7 @@ class Lifeboat_Backup {
 	}
 
 	public static function remote_name( array $job, $file ) {
-		return $job['id'] . '-' . $file;
+		return ! empty( $job['bundle'] ) && $file === $job['bundle'] ? $file : $job['id'] . '-' . $file;
 	}
 
 	private static function upload( array &$job, $deadline ) {

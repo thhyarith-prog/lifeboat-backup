@@ -106,7 +106,7 @@ class Lifeboat_Archive_Writer {
 		return ( 512 - ( $size % 512 ) ) % 512;
 	}
 
-	private static function raw_header( $name, $size, $mtime, $type, $mode ) {
+	public static function raw_header( $name, $size, $mtime, $type, $mode ) {
 		$h  = str_pad( substr( $name, 0, 100 ), 100, "\0" );
 		$h .= sprintf( '%07o', $mode ) . "\0";
 		$h .= sprintf( '%07o', 0 ) . "\0";
@@ -141,11 +141,13 @@ class Lifeboat_Archive_Reader {
 	/**
 	 * Inflate one gzip member and pass the output to $sink.
 	 *
-	 * @param string $key Decryption key when the part is encrypted (see Lifeboat_Vault).
+	 * @param string $key  Decryption key when the part is encrypted (see Lifeboat_Vault).
+	 * @param int    $base Where the archive starts inside $file (single-file backups).
+	 * @param int    $size Size of the archive inside $file; 0 = the whole file.
 	 */
-	public static function read_member( $file, $start, $end, callable $sink, $key = '' ) {
+	public static function read_member( $file, $start, $end, callable $sink, $key = '', $base = 0, $size = 0 ) {
 		if ( '' !== (string) $key ) {
-			$r   = new Lifeboat_Vault_Reader( $file, $key );
+			$r   = new Lifeboat_Vault_Reader( $file, $key, $base, $size );
 			$ctx = inflate_init( ZLIB_ENCODING_GZIP );
 			$pos = $start;
 			try {
@@ -172,7 +174,7 @@ class Lifeboat_Archive_Reader {
 		if ( ! $fh ) {
 			throw new RuntimeException( 'Cannot read ' . basename( $file ) );
 		}
-		fseek( $fh, $start );
+		fseek( $fh, $base + $start );
 		$ctx  = inflate_init( ZLIB_ENCODING_GZIP );
 		$left = $end - $start;
 		while ( $left > 0 && ! feof( $fh ) ) {

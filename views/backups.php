@@ -81,7 +81,15 @@ $fmt       = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
 </div>
 
 <section class="lb-card">
-	<h2><?php esc_html_e( 'Your backups', 'lifeboat-backup' ); ?></h2>
+	<div class="lb-head">
+		<h2><?php esc_html_e( 'Your backups', 'lifeboat-backup' ); ?></h2>
+		<div class="lb-import">
+			<input type="file" id="lb-import" class="screen-reader-text" accept=".tar,application/x-tar" tabindex="-1" aria-hidden="true">
+			<button type="button" class="button" id="lb-import-btn"><?php esc_html_e( 'Restore from a file', 'lifeboat-backup' ); ?></button>
+		</div>
+	</div>
+	<p class="lb-muted"><?php esc_html_e( 'Each backup is one file. Keep a copy anywhere, then use it here or on another WordPress site with Lifeboat to restore.', 'lifeboat-backup' ); ?></p>
+	<div class="lb-import__state" hidden><div class="lb-progress" role="progressbar" aria-label="<?php esc_attr_e( 'Upload progress', 'lifeboat-backup' ); ?>" aria-valuemin="0" aria-valuemax="100"><span></span></div><p role="status" aria-live="polite"></p></div>
 	<?php if ( ! $history ) : ?>
 		<p class="lb-empty"><?php esc_html_e( 'No backups yet. Start your first one above — it runs in the background.', 'lifeboat-backup' ); ?></p>
 	<?php else : ?>
@@ -100,7 +108,7 @@ $fmt       = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
 						$where[ $d ] = $dests[ $d ]->label();
 					}
 				}
-				$comps  = array_values( array_unique( wp_list_pluck( $e['files'], 'component' ) ) );
+				$comps  = empty( $e['bundle'] ) ? array_values( array_unique( wp_list_pluck( $e['files'], 'component' ) ) ) : array_values( array_intersect( Lifeboat_Settings::COMPONENTS, (array) $e['components'] ) );
 				$enc    = ! empty( $e['encryption'] );
 				$locked = $enc && ! Lifeboat_Vault::can_open( (array) $e['encryption'] );
 				?>
@@ -133,14 +141,7 @@ $fmt       = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
 					<td class="lb-actions">
 						<button type="button" class="button button-small" data-act="restore"><?php esc_html_e( 'Restore', 'lifeboat-backup' ); ?></button>
 						<?php if ( ! empty( $e['local'] ) ) : ?>
-							<details class="lb-dl">
-								<summary class="button button-small"><?php esc_html_e( 'Download', 'lifeboat-backup' ); ?></summary>
-								<div>
-									<?php foreach ( $e['files'] as $name => $f ) : ?>
-										<a href="<?php echo esc_url( wp_nonce_url( add_query_arg( array( 'action' => 'lifeboat_download', 'backup' => $id, 'file' => $name ), admin_url( 'admin-post.php' ) ), 'lifeboat_download' ) ); ?>"><?php echo esc_html( $name ); ?> <small><?php echo esc_html( Lifeboat_Util::bytes( $f['size'] ) ); ?></small></a>
-									<?php endforeach; ?>
-								</div>
-							</details>
+							<a class="button button-small" href="<?php echo esc_url( wp_nonce_url( add_query_arg( array( 'action' => 'lifeboat_download', 'backup' => $id ), admin_url( 'admin-post.php' ) ), 'lifeboat_download' ) ); ?>"><?php esc_html_e( 'Download', 'lifeboat-backup' ); ?></a>
 						<?php endif; ?>
 						<button type="button" class="button button-small button-link-delete" data-act="delete"><?php esc_html_e( 'Delete', 'lifeboat-backup' ); ?></button>
 					</td>

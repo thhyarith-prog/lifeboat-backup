@@ -54,6 +54,7 @@ class Lifeboat_History {
 
 	/** Pick up backups found on disk that are missing from the history (e.g. after a DB restore). */
 	public static function sync_local() {
+		Lifeboat_Bundle::adopt_dropped();
 		$job     = Lifeboat_Runner::job();
 		$running = Lifeboat_Runner::is_active( $job ) ? $job['id'] : '';
 		$h       = self::all();
@@ -96,6 +97,20 @@ class Lifeboat_History {
 			);
 			$size          += $p['size'];
 		}
+		$bundle = ! empty( $m['bundle'] ) ? sanitize_file_name( $m['bundle'] ) : '';
+		if ( $bundle ) {
+			// One file. Its archives are checked one by one against the checksums in the manifest.
+			$real  = @filesize( self::local_dir( $m['id'] ) . '/' . $bundle ); // phpcs:ignore
+			$size  = $real ? $real : $size;
+			$files = array(
+				$bundle => array(
+					'size'      => $size,
+					'sha1'      => '',
+					'component' => 'all',
+					'enc'       => ! empty( $m['encryption'] ),
+				),
+			);
+		}
 		return array(
 			'id'         => $m['id'],
 			'time'       => $m['time'],
@@ -103,6 +118,7 @@ class Lifeboat_History {
 			'components' => $m['components'],
 			'kind'       => self::kind( $m['components'] ),
 			'files'      => $files,
+			'bundle'     => $bundle,
 			'size'       => $size,
 			'local'      => true,
 			'remote'     => array(),

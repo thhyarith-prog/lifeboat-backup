@@ -176,6 +176,15 @@ abstract class Lifeboat_Destination {
 		throw new Lifeboat_Remote_Exception( sprintf( '%s: %s failed (HTTP %d) %s', $this->label(), $context, $r['code'], $msg ), $retry, 404 === $r['code'] || 410 === $r['code'] );
 	}
 
+	/** Write $data at $offset, dropping anything a cut-off slice left after it. */
+	protected static function append( $local, $offset, $data ) {
+		$fh = fopen( $local, 'c+b' );
+		if ( ! $fh || ! ftruncate( $fh, $offset ) || 0 !== fseek( $fh, $offset ) || fwrite( $fh, $data ) !== strlen( $data ) ) {
+			throw new Lifeboat_Remote_Exception( sprintf( __( 'Cannot write %s: the disk is probably full.', 'lifeboat-backup' ), basename( $local ) ) );
+		}
+		fclose( $fh );
+	}
+
 	protected static function read_chunk( $local, $offset, $length ) {
 		$fh = fopen( $local, 'rb' );
 		if ( ! $fh ) {
@@ -211,7 +220,7 @@ abstract class Lifeboat_Destination {
 			$this->fail( $r, 'Download' );
 		}
 		$body = 200 === $r['code'] && $start > 0 ? substr( $r['body'], $start, $end - $start + 1 ) : $r['body'];
-		file_put_contents( $local, $body, FILE_APPEND ); // phpcs:ignore
+		self::append( $local, $start, $body );
 		$session['offset'] = $start + strlen( $body );
 		return $session['offset'] >= $size;
 	}

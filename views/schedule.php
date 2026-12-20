@@ -95,6 +95,10 @@ for ( $h = 0; $h < 24; $h++ ) {
 
 	<details class="lb-card lb-advanced">
 		<summary><h2><?php esc_html_e( 'Advanced', 'lifeboat-backup' ); ?></h2></summary>
+		<div class="lb-field">
+			<label><input type="checkbox" name="lb[one_file]" value="1" <?php checked( ! empty( $s['one_file'] ) ); ?>> <?php esc_html_e( 'Make each backup one file', 'lifeboat-backup' ); ?></label>
+			<p class="description"><?php esc_html_e( 'Turn this off only if your cloud refuses large files (free Box accounts, for example). Backups are then split at the size below.', 'lifeboat-backup' ); ?></p>
+		</div>
 		<div class="lb-field lb-inline">
 			<label><?php esc_html_e( 'Split archives larger than', 'lifeboat-backup' ); ?> <input type="number" class="small-text" min="25" max="4000" name="lb[split_mb]" value="<?php echo (int) $s['split_mb']; ?>"> MB</label>
 			<label><?php esc_html_e( 'Skip single files larger than', 'lifeboat-backup' ); ?> <input type="number" class="small-text" min="0" name="lb[max_file_mb]" value="<?php echo (int) $s['max_file_mb']; ?>"> MB <small>(<?php esc_html_e( '0 = no limit', 'lifeboat-backup' ); ?>)</small></label>

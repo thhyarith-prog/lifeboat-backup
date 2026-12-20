@@ -262,6 +262,7 @@ class Lifeboat_Vault {
 class Lifeboat_Vault_Reader {
 
 	private $fh;
+	private $base;
 	private $info;
 	private $fkey;
 	private $chunks;
@@ -270,13 +271,19 @@ class Lifeboat_Vault_Reader {
 	private $cache_index = -1;
 	private $cache       = '';
 
-	public function __construct( $file, $key ) {
+	/**
+	 * @param int $base Where the archive starts inside $file (single-file backups).
+	 * @param int $size Size of the archive inside $file; 0 = the whole file.
+	 */
+	public function __construct( $file, $key, $base = 0, $size = 0 ) {
 		$this->fh = @fopen( $file, 'rb' ); // phpcs:ignore
 		if ( ! $this->fh ) {
 			throw new RuntimeException( sprintf( __( 'Cannot read %s', 'lifeboat-backup' ), basename( $file ) ) );
 		}
+		$this->base = (int) $base;
+		fseek( $this->fh, $this->base );
 		$this->info = Lifeboat_Vault::read_header( $this->fh );
-		$body       = filesize( $file ) - Lifeboat_Vault::HEADER;
+		$body       = ( $size ? (int) $size : filesize( $file ) ) - Lifeboat_Vault::HEADER;
 		$stride     = $this->info['chunk'] + Lifeboat_Vault::TAG;
 		$this->chunks   = max( 1, (int) ceil( $body / $stride ) );
 		$this->last_len = $body - ( $this->chunks - 1 ) * $stride - Lifeboat_Vault::TAG;
@@ -297,7 +304,7 @@ class Lifeboat_Vault_Reader {
 		}
 		$last   = $index === $this->chunks - 1;
 		$len    = $last ? $this->last_len : $this->info['chunk'];
-		fseek( $this->fh, Lifeboat_Vault::HEADER + $index * ( $this->info['chunk'] + Lifeboat_Vault::TAG ) );
+		fseek( $this->fh, $this->base + Lifeboat_Vault::HEADER + $index * ( $this->info['chunk'] + Lifeboat_Vault::TAG ) );
 		$raw = $len + Lifeboat_Vault::TAG > 0 ? fread( $this->fh, $len + Lifeboat_Vault::TAG ) : '';
 		if ( ! is_string( $raw ) || strlen( $raw ) !== $len + Lifeboat_Vault::TAG ) {
 			throw new RuntimeException( __( 'The encrypted archive is truncated.', 'lifeboat-backup' ) );

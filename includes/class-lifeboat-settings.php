@@ -31,6 +31,7 @@ class Lifeboat_Settings {
 			'destinations'       => array(),
 			'keep_local'         => 2,
 			'keep_remote'        => 10,
+			'one_file'           => true,
 			'split_mb'           => 500,
 			'max_file_mb'        => 0,
 			'exclude'            => array( 'wp-content/cache', 'wp-content/upgrade', 'wp-content/updraft', 'wp-content/ai1wm-backups', 'wp-content/backups-dup-lite', 'wp-content/wpvividbackups', 'wp-content/backup-db', 'node_modules', '.git', '*.log', 'error_log' ),

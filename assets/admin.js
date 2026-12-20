@@ -25,7 +25,9 @@
 			} )
 			.then( function ( j ) {
 				if ( ! j || ! j.success ) {
-					throw new Error( ( j && j.data && j.data.message ) || t.error );
+					var failed = new Error( ( j && j.data && j.data.message ) || t.error );
+					failed.fromServer = !! ( j && j.data && j.data.message );
+					throw failed;
 				}
 				return j.data;
 			} );
@@ -112,6 +114,7 @@
 		var partial = job.status === 'done' && job.result && job.result.failed && job.result.failed.length;
 		card.hidden = false;
 		card.dataset.job = job.id;
+		card.dataset.type = job.type;
 		card.classList.toggle( 'is-failed', job.status === 'failed' );
 		card.classList.toggle( 'is-cancelled', job.status === 'cancelled' );
 		card.classList.toggle( 'is-done', job.status === 'done' && ! partial );
@@ -165,6 +168,10 @@
 			} )
 			.catch( function () {
 				pollFails++;
+				if ( pollFails === 2 && card && card.dataset.type === 'restore' ) {
+					// The restored database has its own users and sessions.
+					card.querySelector( '.lb-job__msg' ).textContent = t.signedOut;
+				}
 				if ( pollFails < 12 ) {
 					timer = setTimeout( poll, 5000 );
 				} else if ( card ) {
@@ -352,6 +359,111 @@
 					}
 				} );
 		} );
+	}
+
+	/* ------------------------------------------------- restore from a file */
+
+	var pick = document.getElementById( 'lb-import' );
+	var pickBtn = document.getElementById( 'lb-import-btn' );
+
+	function openRestore( id ) {
+		var row = Array.prototype.find.call( document.querySelectorAll( 'tr[data-backup]' ), function ( r ) {
+			return r.getAttribute( 'data-backup' ) === id;
+		} );
+		if ( row ) {
+			row.querySelector( '[data-act="restore"]' ).click();
+		}
+	}
+
+	if ( pick && pickBtn ) {
+		var state = document.querySelector( '.lb-import__state' );
+		var bar = state.querySelector( '.lb-progress' );
+		var say = function ( text, pct, bad ) {
+			state.hidden = false;
+			state.classList.toggle( 'is-error', !! bad );
+			state.querySelector( 'p' ).textContent = text;
+			bar.hidden = !! bad;
+			bar.setAttribute( 'aria-valuenow', pct );
+			bar.querySelector( 'span' ).style.width = pct + '%';
+		};
+		// The same file gets the same token, so a stopped upload can continue.
+		var token = function ( f ) {
+			var h1 = 5381, h2 = 52711, s = f.name + '|' + f.size + '|' + f.lastModified;
+			for ( var i = 0; i < s.length; i++ ) {
+				h1 = ( ( h1 * 33 ) ^ s.charCodeAt( i ) ) >>> 0;
+				h2 = ( ( h2 * 31 ) ^ s.charCodeAt( i ) ) >>> 0;
+			}
+			return ( '0000000' + h1.toString( 16 ) ).slice( -8 ) + ( '0000000' + h2.toString( 16 ) ).slice( -8 );
+		};
+		var leave = function ( e ) {
+			e.preventDefault();
+			e.returnValue = '';
+		};
+		var size = parseInt( L.chunk, 10 ) || 1048576; // Localized values arrive as text.
+		var upload = function ( f ) {
+			var id = token( f );
+			var tries = 0;
+			var finish = function ( text ) {
+				window.removeEventListener( 'beforeunload', leave );
+				pickBtn.disabled = false;
+				pick.value = '';
+				say( text, 0, true );
+			};
+			var step = function ( offset ) {
+				var data = { token: id, size: f.size, offset: offset };
+				if ( offset >= 0 ) {
+					data.chunk = f.slice( offset, offset + size );
+					var pct = Math.floor( ( 100 * offset ) / f.size );
+					say( offset + size >= f.size ? t.checkingFile : t.uploadingFile.replace( '%1$s', f.name ).replace( '%2$d', pct ).replace( '%%', '%' ), pct );
+				}
+				post( 'lifeboat_import', data ).then(
+					function ( r ) {
+						tries = 0;
+						if ( r.backup ) {
+							window.removeEventListener( 'beforeunload', leave );
+							window.location.hash = 'lb-restore-' + r.backup;
+							window.location.reload();
+							return;
+						}
+						step( r.offset );
+					},
+					function ( err ) {
+						// A message from the server is final; a dropped connection is tried again.
+						if ( err.fromServer || ++tries > 5 ) {
+							finish( err.fromServer ? err.message : t.uploadStopped );
+							return;
+						}
+						setTimeout( function () {
+							step( -1 );
+						}, 2000 * tries );
+					}
+				);
+			};
+			window.addEventListener( 'beforeunload', leave );
+			pickBtn.disabled = true;
+			say( t.uploadingFile.replace( '%1$s', f.name ).replace( '%2$d', 0 ).replace( '%%', '%' ), 0 );
+			step( -1 );
+		};
+		pickBtn.addEventListener( 'click', function () {
+			pick.click();
+		} );
+		pick.addEventListener( 'change', function () {
+			var f = pick.files[ 0 ];
+			if ( ! f ) {
+				return;
+			}
+			if ( ! /\.tar$/i.test( f.name ) ) {
+				pick.value = '';
+				say( t.notBackup, 0, true );
+				return;
+			}
+			upload( f );
+		} );
+		var opened = /^#lb-restore-([A-Za-z0-9-]+)$/.exec( window.location.hash );
+		if ( opened && dialog ) {
+			window.history.replaceState( null, '', window.location.pathname + window.location.search );
+			openRestore( opened[ 1 ] );
+		}
 	}
 
 	/* -------------------------------------------------------------- storage */

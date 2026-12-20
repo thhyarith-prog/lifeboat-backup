@@ -22,7 +22,7 @@ class Lifeboat_Admin {
 		foreach ( array( 'save_settings', 'save_dest', 'connect', 'disconnect', 'mega_connect', 'download', 'encryption', 'rollback', 'snapshot_delete' ) as $a ) {
 			add_action( 'admin_post_lifeboat_' . $a, array( __CLASS__, 'post_' . $a ) );
 		}
-		foreach ( array( 'status', 'backup_now', 'cancel', 'restore', 'delete', 'test' ) as $a ) {
+		foreach ( array( 'status', 'backup_now', 'cancel', 'restore', 'delete', 'test', 'import' ) as $a ) {
 			add_action( 'wp_ajax_lifeboat_' . $a, array( __CLASS__, 'ajax_' . $a ) );
 		}
 	}
@@ -80,6 +80,7 @@ class Lifeboat_Admin {
 				'ajax'  => admin_url( 'admin-ajax.php' ),
 				'nonce' => wp_create_nonce( 'lifeboat' ),
 				'job'   => self::job_summary( Lifeboat_Runner::job() ),
+				'chunk' => self::import_chunk(),
 				'i18n'  => array(
 					'confirmCancel'  => __( 'Stop this job? Partial files will be removed.', 'lifeboat-backup' ),
 					'confirmDelete'  => __( 'Delete this backup from this server and every cloud storage it was sent to? This cannot be undone.', 'lifeboat-backup' ),
@@ -95,6 +96,7 @@ class Lifeboat_Admin {
 					'modeEasy'       => __( 'Easy', 'lifeboat-backup' ),
 					'modeRush'       => __( 'Rush', 'lifeboat-backup' ),
 					'lostContact'    => __( 'Lost contact with the server. The job keeps running in the background; reload this page to check on it.', 'lifeboat-backup' ),
+					'signedOut'      => __( 'Restoring the database signed you out, which is normal. The restore continues in the background: reload this page and sign in with a user name and password from the backup.', 'lifeboat-backup' ),
 					'backupDone'     => __( 'Backup successful', 'lifeboat-backup' ),
 					'restoreDone'    => __( 'Restore successful', 'lifeboat-backup' ),
 					'partialTitle'   => __( 'Backup finished, but not everywhere', 'lifeboat-backup' ),
@@ -111,6 +113,11 @@ class Lifeboat_Admin {
 					'encryption'     => __( 'Encryption', 'lifeboat-backup' ),
 					'encryptedYes'   => __( 'AES-256, password protected', 'lifeboat-backup' ),
 					'passwordLabel'  => __( 'Encryption password for this backup', 'lifeboat-backup' ),
+					'notBackup'      => __( 'Choose a Lifeboat backup file. It ends in .tar.', 'lifeboat-backup' ),
+					/* translators: 1: file name, 2: percent */
+					'uploadingFile'  => __( 'Uploading %1$s… %2$d%%. Keep this page open.', 'lifeboat-backup' ),
+					'checkingFile'   => __( 'Checking the backup file…', 'lifeboat-backup' ),
+					'uploadStopped'  => __( 'The upload stopped. Choose the same file again to continue where it left off.', 'lifeboat-backup' ),
 					'passwordNeeded' => __( 'Enter the encryption password for this backup.', 'lifeboat-backup' ),
 				),
 			)
@@ -498,7 +505,7 @@ class Lifeboat_Admin {
 				$vals[ $k ] = $in[ $k ];
 			}
 		}
-		foreach ( array( 'after_update', 'pre_update_snapshot', 'delete_on_uninstall' ) as $k ) {
+		foreach ( array( 'after_update', 'pre_update_snapshot', 'delete_on_uninstall', 'one_file' ) as $k ) {
 			$vals[ $k ] = ! empty( $in[ $k ] );
 		}
 		$vals['components'] = isset( $in['components'] ) ? (array) $in['components'] : array();
@@ -632,21 +639,51 @@ class Lifeboat_Admin {
 	public static function post_download() {
 		self::guard_post( 'lifeboat_download' );
 		$id   = isset( $_GET['backup'] ) ? sanitize_file_name( wp_unslash( $_GET['backup'] ) ) : '';
-		$file = isset( $_GET['file'] ) ? sanitize_file_name( wp_unslash( $_GET['file'] ) ) : '';
 		$e    = Lifeboat_History::get( $id );
+		$file = $e && ! empty( $e['bundle'] ) ? $e['bundle'] : '';
 		$path = Lifeboat_History::local_dir( $id ) . '/' . $file;
-		if ( ! $e || ( ! isset( $e['files'][ $file ] ) && 'manifest.json' !== $file ) || ! is_file( $path ) ) {
+		if ( ! $e || ! Lifeboat_History::has_local( $id ) || ( $file && ! is_file( $path ) ) ) {
 			wp_die( esc_html__( 'File not found on this server.', 'lifeboat-backup' ), 404 );
+		}
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 0 ); // phpcs:ignore
 		}
 		while ( ob_get_level() ) {
 			ob_end_clean();
 		}
 		nocache_headers();
 		header( 'Content-Type: application/octet-stream' );
-		header( 'Content-Disposition: attachment; filename="' . Lifeboat_Util::site_slug() . '-' . $id . '-' . $file . '"' );
-		header( 'Content-Length: ' . filesize( $path ) );
-		readfile( $path ); // phpcs:ignore
+		if ( ! $file ) {
+			// Made before 1.1: several files on disk, sent as one.
+			if ( ! Lifeboat_Bundle::stream( $id ) ) {
+				header_remove( 'Content-Type' );
+				wp_die( esc_html__( 'Some files of this backup are missing or damaged on this server.', 'lifeboat-backup' ), 404 );
+			}
+			exit;
+		}
+		self::send_file( $path, $file );
 		exit;
+	}
+
+	/** Send a file, resuming an interrupted download when the browser asks for the rest of it. */
+	private static function send_file( $path, $name ) {
+		$size  = filesize( $path );
+		$start = 0;
+		if ( isset( $_SERVER['HTTP_RANGE'] ) && preg_match( '/^bytes=(\d+)-$/', sanitize_text_field( wp_unslash( $_SERVER['HTTP_RANGE'] ) ), $r ) && (int) $r[1] < $size ) {
+			$start = (int) $r[1];
+			status_header( 206 );
+			header( "Content-Range: bytes {$start}-" . ( $size - 1 ) . "/{$size}" );
+		}
+		header( 'Accept-Ranges: bytes' );
+		header( 'Content-Disposition: attachment; filename="' . $name . '"' );
+		header( 'Content-Length: ' . ( $size - $start ) );
+		$fh = fopen( $path, 'rb' );
+		fseek( $fh, $start );
+		while ( ! feof( $fh ) && ! connection_aborted() ) {
+			echo fread( $fh, 1048576 ); // phpcs:ignore
+			flush();
+		}
+		fclose( $fh );
 	}
 
 	/* ================================================================= AJAX */
@@ -743,6 +780,79 @@ class Lifeboat_Admin {
 		Lifeboat_Util::rrmdir( Lifeboat_History::local_dir( $id ) );
 		Lifeboat_History::remove( $id );
 		wp_send_json_success( array( 'message' => $errors ? implode( ' ', array_unique( $errors ) ) : __( 'Deleted.', 'lifeboat-backup' ) ) );
+	}
+
+	/** Bytes per upload request: small enough for this server's PHP limits. */
+	private static function import_chunk() {
+		return (int) max( 262144, min( 4194304, wp_max_upload_size() * 0.9 ) );
+	}
+
+	/**
+	 * "Restore from a file": receives one backup file in pieces. An upload that stopped continues
+	 * when the same file is chosen again.
+	 */
+	public static function ajax_import() {
+		self::guard_ajax();
+		$size   = isset( $_POST['size'] ) ? (int) $_POST['size'] : 0;
+		$offset = isset( $_POST['offset'] ) ? (int) $_POST['offset'] : -1;
+		$token  = isset( $_POST['token'] ) ? preg_replace( '/[^a-f0-9]/', '', (string) wp_unslash( $_POST['token'] ) ) : ''; // phpcs:ignore
+		if ( $size < 1024 || strlen( $token ) < 8 || strlen( $token ) > 64 ) {
+			wp_send_json_error( array( 'message' => __( 'This is not a Lifeboat backup file.', 'lifeboat-backup' ) ) );
+		}
+		$dir  = Lifeboat_Util::backup_dir();
+		$part = $dir . '/.import-' . $token;
+		clearstatcache( true, $part );
+		$have = is_file( $part ) ? filesize( $part ) : 0;
+		if ( -1 === $offset ) { // Start: how much is here already?
+			foreach ( (array) glob( $dir . '/.import-*' ) as $f ) {
+				if ( $f !== $part && filemtime( $f ) < time() - 2 * DAY_IN_SECONDS ) {
+					@unlink( $f ); // phpcs:ignore -- abandoned upload.
+				}
+			}
+			$free = function_exists( 'disk_free_space' ) ? @disk_free_space( $dir ) : false; // phpcs:ignore
+			if ( false !== $free && $free < $size - $have + 52428800 ) {
+				wp_send_json_error( array( 'message' => sprintf( __( 'This server has only %1$s of disk space left; the file needs %2$s.', 'lifeboat-backup' ), Lifeboat_Util::bytes( $free ), Lifeboat_Util::bytes( $size - $have ) ) ) );
+			}
+			if ( $have < $size ) {
+				wp_send_json_success( array( 'offset' => $have ) );
+			}
+		} elseif ( $have < $size ) {
+			if ( $offset !== $have ) {
+				wp_send_json_success( array( 'offset' => $have ) ); // Out of step: tell the browser where to continue.
+			}
+			$up = isset( $_FILES['chunk'] ) ? $_FILES['chunk'] : null; // phpcs:ignore
+			if ( ! $up || UPLOAD_ERR_OK !== $up['error'] || ! is_uploaded_file( $up['tmp_name'] ) || $have + $up['size'] > $size ) {
+				wp_send_json_error( array( 'message' => __( 'The server did not accept part of the file.', 'lifeboat-backup' ) ) );
+			}
+			$in   = fopen( $up['tmp_name'], 'rb' );
+			$out  = fopen( $part, 'ab' );
+			$done = $in && $out ? stream_copy_to_stream( $in, $out ) : 0;
+			if ( $out ) {
+				fclose( $out );
+			}
+			if ( $in ) {
+				fclose( $in );
+			}
+			if ( $done !== (int) $up['size'] ) {
+				wp_send_json_error( array( 'message' => __( 'Could not write the backup file: the disk is probably full.', 'lifeboat-backup' ) ) );
+			}
+			$have += $done;
+			// Refuse the wrong kind of file after the first piece, not after the last one.
+			if ( 0 === $offset && 'manifest.json' !== rtrim( (string) file_get_contents( $part, false, null, 0, 100 ), "\0" ) ) { // phpcs:ignore
+				@unlink( $part ); // phpcs:ignore
+				wp_send_json_error( array( 'message' => __( 'This is not a Lifeboat backup file.', 'lifeboat-backup' ) ) );
+			}
+			if ( $have < $size ) {
+				wp_send_json_success( array( 'offset' => $have ) );
+			}
+		}
+		try {
+			$id = Lifeboat_Bundle::adopt( $part );
+		} catch ( RuntimeException $e ) {
+			@unlink( $part ); // phpcs:ignore
+			wp_send_json_error( array( 'message' => $e->getMessage() ) );
+		}
+		wp_send_json_success( array( 'offset' => $size, 'backup' => $id ) );
 	}
 
 	public static function ajax_test() {

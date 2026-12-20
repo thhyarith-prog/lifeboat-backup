@@ -177,7 +177,7 @@ class Lifeboat_Dropbox extends Lifeboat_OAuth_Destination {
 			$this->fail( $r, __( 'Download', 'lifeboat-backup' ) );
 		}
 		$body = 200 === $r['code'] && $start > 0 ? substr( $r['body'], $start, $end - $start + 1 ) : $r['body'];
-		file_put_contents( $local, $body, FILE_APPEND ); // phpcs:ignore
+		self::append( $local, $start, $body );
 		$session['offset'] = $start + strlen( $body );
 		return $session['offset'] >= $size;
 	}

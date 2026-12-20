@@ -3,6 +3,8 @@
  * Restore job: fetch (download from cloud if needed) → verify checksums → database into
  * temporary tables → swap → files → done. Resumable like backups.
  *
+ * A single-file backup is read in place: nothing is unpacked to disk first.
+ *
  * @package Lifeboat_Backup
  */
 
@@ -62,6 +64,18 @@ class Lifeboat_Restore {
 		return Lifeboat_History::local_dir( $job['backup'] );
 	}
 
+	/** File that holds a part: the part itself, or the single backup file. */
+	private static function path( array $job, $name ) {
+		return self::dir( $job ) . '/' . ( empty( $job['bundle'] ) ? $name : $job['bundle'] );
+	}
+
+	private static function read_member( array $job, $name, $index, callable $sink ) {
+		$part                = $job['parts'][ $name ];
+		list( $start, $end ) = Lifeboat_Archive_Reader::member_range( $part, $index );
+		$at                  = isset( $part['at'] ) ? (int) $part['at'] : 0;
+		Lifeboat_Archive_Reader::read_member( self::path( $job, $name ), $start, $end, $sink, self::key( $job, $part ), $at, $at ? (int) $part['size'] : 0 );
+	}
+
 	public static function step( array &$job, $deadline ) {
 		while ( 'running' === $job['status'] && microtime( true ) < $deadline ) {
 			switch ( $job['step'] ) {
@@ -73,6 +87,9 @@ class Lifeboat_Restore {
 					if ( ! empty( $job['retry_at'] ) ) {
 						return;
 					}
+					break;
+				case 'verify':
+					self::verify( $job, $deadline );
 					break;
 				case 'db':
 					self::db( $job, $deadline );
@@ -113,9 +130,10 @@ class Lifeboat_Restore {
 		if ( ! $entry ) {
 			throw new RuntimeException( __( 'Backup not found.', 'lifeboat-backup' ) );
 		}
-		$queue = array();
+		$job['bundle'] = isset( $entry['bundle'] ) ? $entry['bundle'] : '';
+		$queue         = array();
 		foreach ( $entry['files'] as $name => $f ) {
-			if ( ! in_array( $f['component'], $job['components'], true ) ) {
+			if ( ! $job['bundle'] && ! in_array( $f['component'], $job['components'], true ) ) {
 				continue;
 			}
 			$local = $dir . '/' . $name;
@@ -124,7 +142,7 @@ class Lifeboat_Restore {
 			}
 			$queue[] = $name;
 		}
-		if ( ! is_file( $dir . '/manifest.json' ) ) {
+		if ( ! $job['bundle'] && ! is_file( $dir . '/manifest.json' ) ) {
 			array_unshift( $queue, 'manifest.json' );
 		}
 		if ( $queue ) {
@@ -135,8 +153,8 @@ class Lifeboat_Restore {
 			$job['source'] = $src;
 		}
 		$job['queue'] = $queue;
-		$job['step']  = $queue ? 'download' : 'db';
-		if ( ! $queue ) {
+		$job['step']  = $queue ? 'download' : ( $job['bundle'] ? 'verify' : 'db' );
+		if ( ! $queue && ! $job['bundle'] ) {
 			self::load_manifest( $job );
 		}
 	}
@@ -158,6 +176,10 @@ class Lifeboat_Restore {
 		$dl    =& $job['dl'];
 		while ( microtime( true ) < $deadline ) {
 			if ( $dl['i'] >= count( $job['queue'] ) ) {
+				if ( ! empty( $job['bundle'] ) ) {
+					$job['step'] = 'verify';
+					return;
+				}
 				self::load_manifest( $job );
 				$job['step'] = 'db';
 				return;
@@ -194,8 +216,39 @@ class Lifeboat_Restore {
 		}
 	}
 
+	/** Single-file backups: check every archive that will be restored before anything on the site changes. */
+	private static function verify( array &$job, $deadline ) {
+		$file = self::path( $job, '' );
+		if ( ! isset( $job['verify'] ) ) {
+			self::load_manifest( $job );
+			$job['step']   = 'verify';
+			$job['verify'] = 0;
+		}
+		$names = array_keys( $job['parts'] );
+		while ( $job['verify'] < count( $names ) ) {
+			$name = $names[ $job['verify'] ];
+			$p    = $job['parts'][ $name ];
+			if ( Lifeboat_Bundle::sha1_range( $file, $p['at'], $p['size'] ) !== $p['sha1'] ) {
+				throw new RuntimeException( sprintf( __( '%s in this backup file is damaged, so nothing was restored.', 'lifeboat-backup' ), $name ) );
+			}
+			$job['verify']++;
+			$job['message'] = sprintf( __( 'Checking the backup file… %1$d of %2$d', 'lifeboat-backup' ), $job['verify'], count( $names ) );
+			if ( microtime( true ) >= $deadline ) {
+				break;
+			}
+		}
+		if ( $job['verify'] < count( $names ) ) {
+			return;
+		}
+		$dir = self::dir( $job );
+		if ( ! is_file( $dir . '/manifest.json' ) ) {
+			Lifeboat_Util::write_json( $dir . '/manifest.json', Lifeboat_Bundle::manifest( $file ) ); // A complete copy now lives here.
+		}
+		$job['step'] = self::db_part( $job ) ? 'db' : 'files';
+	}
+
 	private static function load_manifest( array &$job ) {
-		$m = Lifeboat_Util::read_json( self::dir( $job ) . '/manifest.json' );
+		$m = empty( $job['bundle'] ) ? Lifeboat_Util::read_json( self::dir( $job ) . '/manifest.json' ) : Lifeboat_Bundle::manifest( self::path( $job, '' ) );
 		if ( ! $m || empty( $m['parts'] ) ) {
 			throw new RuntimeException( __( 'The backup manifest is missing or damaged.', 'lifeboat-backup' ) );
 		}
@@ -207,6 +260,10 @@ class Lifeboat_Restore {
 					'members'   => $p['members'],
 					'size'      => $p['size'],
 				);
+				if ( isset( $p['at'] ) && ! empty( $job['bundle'] ) ) {
+					$parts[ $name ]['at']   = (int) $p['at'];
+					$parts[ $name ]['sha1'] = (string) $p['sha1'];
+				}
 				if ( ! empty( $p['enc'] ) ) {
 					$parts[ $name ]['enc']        = true;
 					$parts[ $name ]['plain_size'] = $p['plain_size'];
@@ -234,19 +291,15 @@ class Lifeboat_Restore {
 			return;
 		}
 		$part = $job['parts'][ $name ];
-		$file = self::dir( $job ) . '/' . $name;
-		$key  = self::key( $job, $part );
 		$n    = count( $part['members'] );
 		while ( $job['db']['mi'] < $n && microtime( true ) < $deadline ) {
-			list( $start, $end ) = Lifeboat_Archive_Reader::member_range( $part, $job['db']['mi'] );
-			Lifeboat_Archive_Reader::read_member(
-				$file,
-				$start,
-				$end,
+			self::read_member(
+				$job,
+				$name,
+				$job['db']['mi'],
 				function ( $data ) use ( &$job ) {
 					Lifeboat_DB::restore_member( $job['db'], $data );
-				},
-				$key
+				}
 			);
 			$job['db']['mi']++;
 			$job['percent'] = 30 + (int) ( 35 * $job['db']['mi'] / max( 1, $n ) );
@@ -293,8 +346,7 @@ class Lifeboat_Restore {
 				return ! ( 0 === strpos( $abs . '/', $self . '/' ) || 0 === strpos( $abs, $bdir . '/' ) || 'wp-config.php' === $rel );
 			};
 			$x = new Lifeboat_Tar_Extractor( $f['tar'], $root, $filter );
-			list( $start, $end ) = Lifeboat_Archive_Reader::member_range( $part, $f['mi'] );
-			Lifeboat_Archive_Reader::read_member( self::dir( $job ) . '/' . $name, $start, $end, array( $x, 'feed' ), self::key( $job, $part ) );
+			self::read_member( $job, $name, $f['mi'], array( $x, 'feed' ) );
 			$x->finish_slice();
 			$f['count'] += $x->files;
 			$f['mi']++;
@@ -306,6 +358,10 @@ class Lifeboat_Restore {
 	public static function cleanup( array $job ) {
 		if ( ! empty( $job['db']['tables'] ) ) {
 			Lifeboat_DB::drop_temp_tables( $job['db']['tables'] );
+		}
+		// A download that never became a complete local copy only wastes disk space.
+		if ( ! empty( $job['bundle'] ) && ! empty( $job['queue'] ) && ! Lifeboat_History::has_local( $job['backup'] ) ) {
+			Lifeboat_Util::rrmdir( self::dir( $job ) );
 		}
 	}
 }

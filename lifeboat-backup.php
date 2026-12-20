@@ -3,7 +3,7 @@
  * Plugin Name:       Lifeboat Backup
  * Plugin URI:        https://www.prasatdigital.com/plugins#lifeboat
  * Description:       Automatic backups to Google Drive, OneDrive, Dropbox, Box and MEGA. Daily, weekly or monthly schedules, automatic backup after updates, optional AES-256 encryption, and a background engine with Easy mode (gentle on your site) or Rush mode (as fast as possible).
- * Version:           1.0.10
+ * Version:           1.1.0
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Update URI:        https://github.com/thhyarith-prog/lifeboat-backup
@@ -18,7 +18,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'LIFEBOAT_VERSION', '1.0.10' );
+define( 'LIFEBOAT_VERSION', '1.1.0' );
 define( 'LIFEBOAT_FILE', __FILE__ );
 define( 'LIFEBOAT_DIR', plugin_dir_path( __FILE__ ) );
 define( 'LIFEBOAT_URL', plugin_dir_url( __FILE__ ) );
@@ -42,6 +42,7 @@ $lifeboat_files = array(
 	'class-lifeboat-crypto',
 	'class-lifeboat-vault',
 	'class-lifeboat-archive',
+	'class-lifeboat-bundle',
 	'class-lifeboat-db',
 	'storage/class-lifeboat-destination',
 	'storage/class-lifeboat-oauth-destination',

@@ -3,7 +3,7 @@ Tags: backup, google drive, onedrive, dropbox, encryption
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.10
+Stable tag: 1.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -35,7 +35,7 @@ Automatic WordPress backups to Google Drive, OneDrive, Dropbox, Box and MEGA, wi
 * **Easy mode**: 4-second work bursts, light compression, a disk and upload speed cap, and an automatic pause while the server is busy. Visitors don't notice. This is the default for scheduled backups.
 * **Rush mode**: long bursts at full speed, several times faster. Best right before you make big changes.
 * Database dumps page by primary key, so huge tables are as fast as small ones.
-* Archives are standard `.tar.gz` files that open with any tool (7-Zip, macOS Archive Utility, `tar`), written append-only so a resumed backup never rewrites what is already done.
+* **Each backup is one file.** Database, plugins, themes and uploads travel together in a single standard `.tar`, on your server and in every cloud. Inside are standard `.tar.gz` files that open with any tool (7-Zip, macOS Archive Utility, `tar`), written append-only so a resumed backup never rewrites what is already done.
 
 **Update snapshots and one-click rollback**
 * Just before WordPress updates a plugin or theme (manually, in bulk or automatically), Lifeboat saves a copy of the installed version.
@@ -44,7 +44,8 @@ Automatic WordPress backups to Google Drive, OneDrive, Dropbox, Box and MEGA, wi
 
 **Restore**
 * Restore any combination of database, plugins, themes, uploads, other content and core, from this server or straight from any cloud copy, even if the server copy is gone.
-* Downloads are checked against SHA-1 checksums before anything is touched.
+* **Restore from a file**: choose a backup file from your computer, on this site or on another WordPress site with Lifeboat. It uploads in small pieces, so hosting upload limits don't matter, and continues where it stopped if the connection drops. Very large files can also be copied into the `wp-content/lifeboat-backups-…` folder by FTP; Lifeboat finds them by itself.
+* Backup files are checked against SHA-1 checksums before anything is touched.
 * The database is rebuilt in temporary tables and swapped in at the end, so the live site keeps working until the restore succeeds. The swap is verified table by table.
 * wp-config.php and Lifeboat itself are never overwritten. Your cloud connections and (optionally) the current site address are kept, so you can restore a backup from another domain.
 
@@ -63,9 +64,12 @@ Click **Connect** and sign in with your account. The sign-in goes through the Li
 Yes. WP-Cron resumes the job every minute, and an open Lifeboat page also drives it. For very large sites on low-traffic hosts, add a real cron job that calls wp-cron.php every minute.
 
 = How do I restore if WordPress itself is broken? =
-Download the archives from your cloud and extract them with any unzip tool. Import `database.sql.gz` with phpMyAdmin or `mysql` (every statement is on its own line).
+Download the backup file from your cloud and extract it, and then the archives inside it, with any archive tool (7-Zip, macOS Archive Utility, `tar`). Import `database.sql.gz` with phpMyAdmin or `mysql` (every statement is on its own line).
 
 Encrypted backups end in `.enc`. Decrypt each one first with the tool included in the plugin: `php lifeboat-decrypt.php uploads.tar.gz.enc`. It asks for the encryption password and writes the normal `.tar.gz` file.
+
+= Box refuses my backup because the file is too large. =
+Free Box accounts limit the size of a single file. Turn off "Make each backup one file" under Schedule & settings → Advanced, and backups are split at the size you choose there.
 
 = I lost my encryption password. Can you recover my backups? =
 No. Nobody can, and that is the point of encryption. As long as the site that made the backups still works, it can restore them without the password, and you can set a new password for future backups. Keep the password in a password manager.
@@ -78,6 +82,15 @@ Yes, on purpose. It trades speed for keeping your site responsive. Use Rush for 
 * Interface fonts: Inter (The Inter Project Authors) and Noto Sans Khmer (Google), both under the SIL Open Font License 1.1. They are bundled in `assets/fonts`, so the admin screens never load fonts from another server.
 
 == Changelog ==
+
+= 1.1.0 =
+* New: each backup is one file. Download it, keep it anywhere and restore from it. Earlier backups in several files still restore, and their Download button now gives you one file too.
+* New: "Restore from a file" on the Backups screen. Upload a backup file to this or another WordPress site with Lifeboat. Large files go up in small pieces and continue after a dropped connection.
+* New: downloads can resume in your browser.
+* Improved: every archive is checked against its checksum before a one-file restore changes anything, including copies already on the server.
+* Improved: a cloud download that was cut off mid-write no longer leaves stray bytes in the file.
+* Improved: when a restored database signs you out, the progress card says so.
+* Option: "Make each backup one file" can be turned off for clouds that refuse large files, such as free Box accounts.
 
 = 1.0.10 =
 * Improved: links to a plugin now open its own section of prasatdigital.com/plugins (overview cards, dashboard tiles, the health check and "Visit plugin site").

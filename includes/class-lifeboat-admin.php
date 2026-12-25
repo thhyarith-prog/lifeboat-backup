@@ -142,7 +142,7 @@ class Lifeboat_Admin {
 		$screen = get_current_screen();
 		if ( get_transient( 'lifeboat_welcome' ) && $screen && ! self::on_page() ) {
 			printf(
-				'<div class="notice notice-info is-dismissible"><p><strong>%s</strong> %s <a href="%s">%s</a></p></div>',
+				'<div class="notice pd-notice notice-info is-dismissible"><p><strong>%s</strong> %s <a href="%s">%s</a></p></div>',
 				esc_html__( 'Lifeboat Backup is ready.', 'lifeboat-backup' ),
 				esc_html__( 'Weekly full backups and daily database backups are scheduled. Connect a cloud storage so backups also live off this server.', 'lifeboat-backup' ),
 				esc_url( self::url( 'storage' ) ),
@@ -153,7 +153,7 @@ class Lifeboat_Admin {
 		$last = self::last_failure();
 		if ( $last && $last['time'] > time() - WEEK_IN_SECONDS && $screen && ! self::on_page() && 'dashboard' !== $screen->id ) {
 			printf(
-				'<div class="notice notice-error"><p><strong>%s</strong> %s <a href="%s">%s</a></p></div>',
+				'<div class="notice pd-notice notice-error"><p><strong>%s</strong> %s <a href="%s">%s</a></p></div>',
 				esc_html( sprintf( /* translators: 1: kind of backup, 2: time */ __( 'Lifeboat: the last %1$s failed %2$s ago.', 'lifeboat-backup' ), self::kind_label( $last['kind'] ), human_time_diff( $last['time'] ) ) ),
 				esc_html( isset( $last['message'] ) ? $last['message'] : '' ),
 				esc_url( self::url() ),
@@ -163,7 +163,7 @@ class Lifeboat_Admin {
 		// Encryption is on but the key can't be unlocked here (site moved, salts changed): backups would fail.
 		if ( $screen && Lifeboat_Vault::needs_password() ) {
 			printf(
-				'<div class="notice notice-error"><p><strong>%s</strong> %s <a href="%s">%s</a></p></div>',
+				'<div class="notice pd-notice notice-error"><p><strong>%s</strong> %s <a href="%s">%s</a></p></div>',
 				esc_html__( 'Lifeboat: backups are paused.', 'lifeboat-backup' ),
 				esc_html__( 'Backup encryption is on, but this site needs the encryption password entered again.', 'lifeboat-backup' ),
 				esc_url( self::url( 'schedule' ) . '#lb-encryption' ),
@@ -173,7 +173,7 @@ class Lifeboat_Admin {
 		$note = self::on_page() && isset( $_GET['lb_msg'] ) ? get_transient( 'lifeboat_msg_' . get_current_user_id() ) : false; // phpcs:ignore
 		if ( is_array( $note ) ) {
 			delete_transient( 'lifeboat_msg_' . get_current_user_id() );
-			printf( '<div class="notice notice-%s is-dismissible"><p>%s</p></div>', $note['error'] ? 'error' : 'success', esc_html( $note['msg'] ) );
+			printf( '<div class="notice pd-notice notice-%s is-dismissible"><p>%s</p></div>', $note['error'] ? 'error' : 'success', esc_html( $note['msg'] ) );
 		}
 	}
 

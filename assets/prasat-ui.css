@@ -50,7 +50,7 @@ html[lang^="km"] .pd-app { line-height: 1.6; }
 .pd-app a:hover { color: var(--pd-indigo-dark); }
 .pd-app a:focus, .pd-app summary:focus { box-shadow: none; outline: none; }
 .pd-app a:focus-visible, .pd-app summary:focus-visible, .pd-app button:focus-visible { outline: 2px solid var(--pd-indigo); outline-offset: 2px; border-radius: 4px; }
-.pd-app .pd-brand a:focus-visible { outline-color: #a5b4fc; }
+.pd-app .pd-brand a:focus-visible, .pd-app .pd-ai :is(a, button):focus-visible { outline-color: #a5b4fc; }
 .pd-app code, .pd-app .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: var(--pd-soft); border-radius: 4px; padding: 1px 5px; }
 
 /* ------------------------------------------------------------------ brand header */
@@ -223,7 +223,7 @@ html:has(.pd-save) { scroll-padding-bottom: 80px; }
 .pd-checklist li.is-off { color: var(--pd-muted); }
 
 /* ------------------------------------------------------------------ table */
-.pd-table-wrap { overflow-x: auto; }
+.pd-table-wrap { position: relative; overflow-x: auto; }
 .pd-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .pd-table th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--pd-muted); padding: 8px 10px; border-bottom: 1px solid var(--pd-line); }
 .pd-table td { padding: 12px 10px; border-bottom: 1px solid var(--pd-soft); vertical-align: middle; }
@@ -233,5 +233,13 @@ html:has(.pd-save) { scroll-padding-bottom: 80px; }
 @media (prefers-reduced-motion: reduce) { .pd-app *, .pd-app *::before, .pd-app *::after { transition: none !important; animation: none !important; } }
 /* Windows high-contrast: draw states with borders, which forced colours keep. */
 @media (forced-colors: active) { .pd-switch span, .pd-pick span, .pd-badge, .pd-tick { border: 1px solid CanvasText; } .pd-switch input:checked + span { background: Highlight; } .pd-pick input:checked + span { outline: 2px solid Highlight; } }
+/* Long fields never push the page sideways. */
+.pd-app :is(.pd-grid, .pd-grid > *, .pd-rows) { min-width: 0; }
+.pd-app .regular-text { width: 25em; max-width: 100%; box-sizing: border-box; }
+/* Phones: iPhones zoom the page when a field's text is smaller than 16px. */
+@media (max-width: 782px) { .pd-app input[type="text"], .pd-app input[type="email"], .pd-app input[type="password"], .pd-app input[type="url"], .pd-app input[type="number"], .pd-app input[type="search"], .pd-app select, .pd-app textarea, .pd-app textarea.code, .pd-app input.code { font-size: 16px; } }
+/* Khmer: no spaced-out capitals, room for the marks above and below, and labels may wrap. */
+html[lang^="km"] .pd-app :is(.pd-card h3, .pd-table th, .pd-brand__tag) { letter-spacing: 0; text-transform: none; font-size: 12px; line-height: 1.6; }
+html[lang^="km"] .pd-app :is(.pd-badge, .pd-pick span, .button, .pd-tabs a) { white-space: normal; line-height: 1.6; }
 @media (hover: none) { .pd-pick span { min-height: 42px; } }
 @media (max-width: 600px) { .pd-brand { padding: 16px; } .pd-card { padding: 16px; } .pd-brand__side { justify-content: flex-start; } }

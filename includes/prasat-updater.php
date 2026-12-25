@@ -13,15 +13,39 @@
  * Every Prasat Digital plugin ships this same file; keep it identical in all of them.
  *
  * @package Prasat_Updater
+ * @version 1.1.0
  */
 
 defined( 'ABSPATH' ) || exit;
+
+/*
+ * The newest copy on the site wins, whichever plugin WordPress happens to load first. (Copies older
+ * than 1.1.0 can't do this, so a fix here still needs every Prasat Digital plugin to be updated.)
+ */
+if ( ! class_exists( 'Prasat_Updater', false ) && ! defined( 'PRASAT_UPDATER_PICKED' ) ) {
+	define( 'PRASAT_UPDATER_PICKED', true );
+	$prasat_pick = array( '1.1.0', '' );
+	foreach ( array_merge( (array) get_option( 'active_plugins', array() ), is_multisite() ? array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) : array() ) as $prasat_copy ) {
+		if ( ! preg_match( '~^(bastion-security|lifeboat-backup|slipstream|compass|featherweight)/~', (string) $prasat_copy, $prasat_m ) ) {
+			continue;
+		}
+		$prasat_copy = WP_PLUGIN_DIR . '/' . $prasat_m[1] . '/includes/prasat-updater.php';
+		$prasat_head = is_readable( $prasat_copy ) ? (string) file_get_contents( $prasat_copy, false, null, 0, 1600 ) : '';
+		if ( preg_match( '/@version (\d[\d.]*)/', $prasat_head, $prasat_m ) && version_compare( $prasat_m[1], $prasat_pick[0], '>' ) ) {
+			$prasat_pick = array( $prasat_m[1], $prasat_copy );
+		}
+	}
+	if ( $prasat_pick[1] ) {
+		require_once $prasat_pick[1];
+	}
+	unset( $prasat_pick, $prasat_copy, $prasat_head, $prasat_m );
+}
 
 if ( ! class_exists( 'Prasat_Updater', false ) ) {
 
 	final class Prasat_Updater {
 
-		const VERSION = '1.0.1';
+		const VERSION = '1.1.0';
 		const CACHE   = 6 * HOUR_IN_SECONDS;
 
 		/** @var array plugin_basename => [ repo, slug ] */
@@ -56,8 +80,8 @@ if ( ! class_exists( 'Prasat_Updater', false ) ) {
 			$key    = 'prasat_rel_' . md5( $repo );
 			$force  = $force && ! isset( $fresh[ $repo ] );
 			$fresh[ $repo ] = true;
-			$cached = $force ? false : get_site_transient( $key );
-			if ( is_array( $cached ) ) {
+			$cached = get_site_transient( $key );
+			if ( is_array( $cached ) && ! $force ) {
 				return $cached['ok'] ? $cached : null;
 			}
 			$res = wp_remote_get(
@@ -73,9 +97,11 @@ if ( ! class_exists( 'Prasat_Updater', false ) ) {
 			$code = (int) wp_remote_retrieve_response_code( $res );
 			$data = json_decode( (string) wp_remote_retrieve_body( $res ), true );
 			if ( 200 !== $code || ! is_array( $data ) || empty( $data['tag_name'] ) ) {
-				// Remember the failure for an hour so a GitHub outage doesn't slow every admin page.
-				set_site_transient( $key, array( 'ok' => false ), HOUR_IN_SECONDS );
-				return null;
+				// Remember this for an hour so a GitHub outage doesn't slow every admin page. An update we
+				// already know about stays known: GitHub's limit is per IP address, which many sites may share.
+				$keep = is_array( $cached ) && $cached['ok'] ? $cached : array( 'ok' => false );
+				set_site_transient( $key, $keep, HOUR_IN_SECONDS );
+				return $keep['ok'] ? $keep : null;
 			}
 			$slug    = basename( $repo );
 			$version = ltrim( (string) $data['tag_name'], 'vV' );
@@ -99,12 +125,24 @@ if ( ! class_exists( 'Prasat_Updater', false ) ) {
 			return $out;
 		}
 
+		/** repo and slug of a family plugin, also when it is installed but switched off (then it didn't register). */
+		private static function plugin( $file, $update_uri = '' ) {
+			if ( isset( self::$plugins[ $file ] ) ) {
+				return self::$plugins[ $file ];
+			}
+			if ( '' === $update_uri && is_file( WP_PLUGIN_DIR . '/' . $file ) ) {
+				$data       = get_file_data( WP_PLUGIN_DIR . '/' . $file, array( 'uri' => 'Update URI' ) );
+				$update_uri = $data['uri'];
+			}
+			return preg_match( '~^https://github\.com/(thhyarith-prog/(?:bastion-security|lifeboat-backup|slipstream|compass|featherweight))/?$~', $update_uri, $m ) ? array( 'repo' => $m[1], 'slug' => dirname( $file ) ) : null;
+		}
+
 		/** update_plugins_github.com: tell WordPress about a newer release. */
 		public static function check( $update, $plugin_data, $plugin_file ) {
-			if ( ! isset( self::$plugins[ $plugin_file ] ) ) {
+			$p = self::plugin( $plugin_file, isset( $plugin_data['UpdateURI'] ) ? (string) $plugin_data['UpdateURI'] : '-' );
+			if ( ! $p ) {
 				return $update;
 			}
-			$p   = self::$plugins[ $plugin_file ];
 			$rel = self::release( $p['repo'], self::forced() );
 			if ( ! $rel || '' === $rel['package'] ) {
 				return $update;
@@ -176,10 +214,11 @@ if ( ! class_exists( 'Prasat_Updater', false ) ) {
 		 */
 		public static function fix_folder( $source, $remote_source, $upgrader, $extra = array() ) {
 			global $wp_filesystem;
-			if ( empty( $extra['plugin'] ) || ! isset( self::$plugins[ $extra['plugin'] ] ) || ! $wp_filesystem ) {
+			$p = empty( $extra['plugin'] ) || ! $wp_filesystem ? null : self::plugin( $extra['plugin'] );
+			if ( ! $p ) {
 				return $source;
 			}
-			$want = trailingslashit( $remote_source ) . self::$plugins[ $extra['plugin'] ]['slug'] . '/';
+			$want = trailingslashit( $remote_source ) . $p['slug'] . '/';
 			if ( untrailingslashit( $source ) === untrailingslashit( $want ) ) {
 				return $source;
 			}

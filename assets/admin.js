@@ -372,17 +372,20 @@
 			// Keep the dialog open until the restore has really started, so a mistyped
 			// password can be corrected without starting over.
 			var okBtn = dialog.querySelector( 'button[value="ok"]' );
-			okBtn.disabled = true;
+			if ( okBtn.getAttribute( 'aria-busy' ) === 'true' ) {
+				return;
+			}
+			okBtn.setAttribute( 'aria-busy', 'true' );
 			post( 'lifeboat_restore', payload )
 				.then( function ( job ) {
-					okBtn.disabled = false;
+					okBtn.removeAttribute( 'aria-busy' );
 					dialog.close();
 					window.scrollTo( 0, 0 );
 					render( job );
 					poll();
 				} )
 				.catch( function ( err ) {
-					okBtn.disabled = false;
+					okBtn.removeAttribute( 'aria-busy' );
 					window.alert( err.message );
 					if ( ! pw.hidden ) {
 						pw.querySelector( 'input' ).select();

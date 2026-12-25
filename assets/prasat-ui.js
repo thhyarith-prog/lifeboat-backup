@@ -3,6 +3,8 @@
  * Keep this file identical in every Prasat Digital plugin.
  *
  *  - data-pd-confirm="Question?" on a form or link asks before going ahead.
+ *  - Notices of other plugins are folded into one closed "Other notices (n)" line. Errors and
+ *    the family's own notices (class pd-notice) stay visible.
  *  - Forms that really submit get a busy button and can't be sent twice.
  *  - Prasat loaders, three animations of the stepped-temple mark:
  *      fill  – the temple fills with the real progress (scans, backups, optimizing, clean-ups);
@@ -130,6 +132,7 @@
 		'@keyframes pd-glow{0%,100%{opacity:.3}35%{opacity:1}}',
 		':is(.pd-app,.lifeboat) [aria-busy="true"]{pointer-events:none}',
 		':is(.pd-app,.lifeboat) :is(.button,button)[aria-busy="true"]::before{content:"";display:inline-block;flex:none;width:18px;height:15px;margin-right:6px;vertical-align:-2px;border:0;border-radius:0;animation:none;background:currentColor;-webkit-mask:' + GLOW + ' center/contain no-repeat;mask:' + GLOW + ' center/contain no-repeat}',
+		'.pd-others{margin:0 0 12px;color:#6b6560}.pd-others summary{cursor:pointer;font-weight:600;padding:6px 0}.pd-others[open] summary{margin-bottom:6px}',
 		'@media (prefers-reduced-motion:reduce){.pd-loader .pd-t{animation:none!important;opacity:1}.pd-loader__level{transition:none}:is(.pd-app,.lifeboat) :is(.button,button)[aria-busy="true"]::before{-webkit-mask-image:' + STILL + ';mask-image:' + STILL + '}}'
 	].join( '' );
 
@@ -206,7 +209,16 @@
 				return;
 			}
 			box.setAttribute( 'data-pd-loader', '1' );
-			var l = loader( 'fill' );
+			var bar = box.classList.contains( 'bastion-progress' ) ? span.parentNode : box;
+			var l = loader( 'fill', { label: box.getAttribute( 'aria-label' ) || '' } );
+			var area = box.closest( 'section, .pd-card' );
+			var head = area && area.querySelector( 'h2, h3' );
+			if ( ! box.getAttribute( 'aria-label' ) && head ) {
+				head.id = head.id || 'pd-h-' + Math.random().toString( 36 ).slice( 2, 8 );
+				l.el.removeAttribute( 'aria-label' );
+				l.el.setAttribute( 'aria-labelledby', head.id ); // "Security scan, 40%" instead of "Progress, 40%".
+			}
+			bar.setAttribute( 'aria-hidden', 'true' ); // One progress bar for screen readers, not two.
 			if ( box.classList.contains( 'bastion-progress' ) ) {
 				box.insertBefore( l.el, box.firstChild ); // Hidden and shown with its box.
 			} else {
@@ -225,13 +237,37 @@
 		} );
 	}
 
+	function foldNotices() {
+		var app = document.querySelector( '.wrap.pd-app, .wrap.lifeboat' );
+		var end = app && app.querySelector( '.wp-header-end' );
+		if ( ! end || document.querySelector( '.pd-others' ) ) {
+			return;
+		}
+		var others = [].filter.call( document.querySelectorAll( '#wpbody-content > .notice, #wpbody-content > .updated, .wrap > .notice, .wrap > .updated' ), function ( n ) {
+			return ! n.matches( '.pd-notice, .notice-error, .error, .inline, .hidden, [id^="setting-error"]' ) && 'none' !== window.getComputedStyle( n ).display;
+		} );
+		if ( ! others.length ) {
+			return;
+		}
+		var box = document.createElement( 'details' );
+		box.className = 'pd-others';
+		box.innerHTML = '<summary>Other notices (' + others.length + ')</summary>';
+		others.forEach( function ( n ) {
+			n.classList.add( 'inline' ); // WordPress leaves inline notices where they are.
+			box.appendChild( n );
+		} );
+		end.parentNode.insertBefore( box, end.nextSibling );
+	}
+
 	window.PrasatUI = window.PrasatUI || { loader: loader, wireBars: wireBars };
 	injectStyles();
 	if ( 'loading' === document.readyState ) {
 		document.addEventListener( 'DOMContentLoaded', function () {
 			wireBars();
+			foldNotices();
 		} );
 	} else {
 		wireBars();
+		foldNotices();
 	}
 } )();

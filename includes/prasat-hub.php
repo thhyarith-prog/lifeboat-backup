@@ -1,22 +1,46 @@
 <?php
 /**
  * Prasat Digital hub: one "Prasat Digital" admin menu for every Prasat Digital plugin, with an
- * overview page. Every plugin ships this same file; the first one loaded defines the class and
- * the others register with it, so the menu appears once however many are installed.
+ * overview page. Every plugin ships this same file; the newest copy defines the class and the
+ * others register with it, so the menu appears once however many are installed.
  *
  * Keep this file identical in every Prasat Digital plugin.
  *
  * @package Prasat_Hub
+ * @version 1.1.0
  */
 
 defined( 'ABSPATH' ) || exit;
+
+/*
+ * The newest copy on the site wins, whichever plugin WordPress happens to load first. (Copies older
+ * than 1.1.0 can't do this, so a fix here still needs every Prasat Digital plugin to be updated.)
+ */
+if ( ! class_exists( 'Prasat_Hub', false ) && ! defined( 'PRASAT_HUB_PICKED' ) ) {
+	define( 'PRASAT_HUB_PICKED', true );
+	$prasat_pick = array( '1.1.0', '' );
+	foreach ( array_merge( (array) get_option( 'active_plugins', array() ), is_multisite() ? array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) : array() ) as $prasat_copy ) {
+		if ( ! preg_match( '~^(bastion-security|lifeboat-backup|slipstream|compass|featherweight)/~', (string) $prasat_copy, $prasat_m ) ) {
+			continue;
+		}
+		$prasat_copy = WP_PLUGIN_DIR . '/' . $prasat_m[1] . '/includes/prasat-hub.php';
+		$prasat_head = is_readable( $prasat_copy ) ? (string) file_get_contents( $prasat_copy, false, null, 0, 1600 ) : '';
+		if ( preg_match( '/@version (\d[\d.]*)/', $prasat_head, $prasat_m ) && version_compare( $prasat_m[1], $prasat_pick[0], '>' ) ) {
+			$prasat_pick = array( $prasat_m[1], $prasat_copy );
+		}
+	}
+	if ( $prasat_pick[1] ) {
+		require_once $prasat_pick[1];
+	}
+	unset( $prasat_pick, $prasat_copy, $prasat_head, $prasat_m );
+}
 
 if ( ! class_exists( 'Prasat_Hub', false ) ) {
 
 	final class Prasat_Hub {
 
 		const SLUG    = 'prasat-digital';
-		const VERSION = '1.0.9';
+		const VERSION = '1.1.0';
 		const CAP     = 'manage_options';
 		const SITE    = 'https://www.prasatdigital.com';
 		const PLUGINS = 'https://www.prasatdigital.com/plugins';
@@ -50,10 +74,11 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 
 		/**
 		 * One finding in the common format every plugin's health() returns:
-		 * { id, status pass|warn|fail|info, severity critical|high|medium|low, title, detail, fix_url, fix_label }.
+		 * { id, status pass|warn|fail|info, severity critical|high|medium|low, title, detail, fix_url, fix_label, bad_title }.
+		 * title says what is right ("The site is backed up"); bad_title replaces it when it isn't.
 		 */
-		public static function item( $id, $status, $severity, $title, $detail = '', $fix_url = '', $fix_label = '' ) {
-			return compact( 'id', 'status', 'severity', 'title', 'detail', 'fix_url', 'fix_label' );
+		public static function item( $id, $status, $severity, $title, $detail = '', $fix_url = '', $fix_label = '', $bad_title = '' ) {
+			return compact( 'id', 'status', 'severity', 'title', 'detail', 'fix_url', 'fix_label', 'bad_title' );
 		}
 
 		private static function normalize( $raw, $plugin ) {
@@ -71,7 +96,7 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 				'id'        => sanitize_key( $raw['id'] ),
 				'status'    => $status,
 				'severity'  => $severity,
-				'title'     => wp_strip_all_tags( (string) $raw['title'] ),
+				'title'     => wp_strip_all_tags( (string) ( ! empty( $raw['bad_title'] ) && in_array( $status, array( 'fail', 'warn' ), true ) ? $raw['bad_title'] : $raw['title'] ) ),
 				'detail'    => isset( $raw['detail'] ) ? wp_strip_all_tags( (string) $raw['detail'] ) : '',
 				'fix_url'   => $url,
 				'fix_label' => ! empty( $raw['fix_label'] ) ? wp_strip_all_tags( (string) $raw['fix_label'] ) : __( 'Fix', 'default' ),
@@ -85,46 +110,94 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 			$out  = array();
 			$core = get_core_updates();
 			$cu   = is_array( $core ) && isset( $core[0]->response ) && 'upgrade' === $core[0]->response;
-			$out[] = self::item( 'core_update', $cu ? 'fail' : 'pass', 'high', 'WordPress is up to date', $cu ? sprintf( 'Version %s is available.', $core[0]->current ) : 'You run the latest WordPress.', admin_url( 'update-core.php' ), 'Update' );
+			$out[] = self::item( 'core_update', $cu ? 'fail' : 'pass', 'high', 'WordPress is up to date', $cu ? sprintf( 'Version %s is available.', $core[0]->current ) : 'You run the latest WordPress.', admin_url( 'update-core.php' ), 'Update', 'WordPress needs an update' );
 			$pu   = get_site_transient( 'update_plugins' );
 			$np   = isset( $pu->response ) ? count( (array) $pu->response ) : 0;
-			$out[] = self::item( 'plugin_updates', $np ? 'fail' : 'pass', 'high', 'Plugins are up to date', $np ? sprintf( '%d plugins have updates waiting. Outdated plugins are the most common way sites get hacked.', $np ) : 'All plugins are current.', admin_url( 'update-core.php' ), 'Update' );
+			$out[] = self::item( 'plugin_updates', $np ? 'fail' : 'pass', 'high', 'Plugins are up to date', $np ? sprintf( 1 === $np ? '%d plugin has an update waiting. Outdated plugins are the most common way sites get hacked.' : '%d plugins have updates waiting. Outdated plugins are the most common way sites get hacked.', $np ) : 'All plugins are current.', admin_url( 'update-core.php' ), 'Update', 'Plugins need updates' );
 			$tu   = get_site_transient( 'update_themes' );
 			$nt   = isset( $tu->response ) ? count( (array) $tu->response ) : 0;
-			$out[] = self::item( 'theme_updates', $nt ? 'warn' : 'pass', 'low', 'Themes are up to date', $nt ? sprintf( '%d themes have updates waiting.', $nt ) : 'All themes are current.', admin_url( 'update-core.php' ), 'Update' );
-			$php  = version_compare( PHP_VERSION, '8.1', '>=' ) ? 'pass' : ( version_compare( PHP_VERSION, '7.4', '>=' ) ? 'warn' : 'fail' );
-			$out[] = self::item( 'php', $php, 'medium', 'Supported PHP version', sprintf( 'Your server runs PHP %s. Ask your host for PHP 8.2 or newer: it is faster and still gets security fixes.', PHP_VERSION ) );
+			$out[] = self::item( 'theme_updates', $nt ? 'warn' : 'pass', 'low', 'Themes are up to date', $nt ? sprintf( 1 === $nt ? '%d theme has an update waiting.' : '%d themes have updates waiting.', $nt ) : 'All themes are current.', admin_url( 'update-core.php' ), 'Update', 'Themes need updates' );
+			// The last day each PHP version gets security fixes (php.net/supported-versions).
+			$ends = array( '8.2' => '2026-12-31', '8.3' => '2027-12-31', '8.4' => '2028-12-31', '8.5' => '2029-12-31' );
+			$v    = PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+			$php  = isset( $ends[ $v ] ) ? time() < strtotime( $ends[ $v ] . ' 23:59:59 UTC' ) : version_compare( $v, '8.2', '>' );
+			$out[] = self::item( 'php', $php ? 'pass' : 'warn', 'medium', 'Supported PHP version', $php ? sprintf( 'PHP %s still gets security fixes.', PHP_VERSION ) : sprintf( 'PHP %s no longer gets security fixes. Ask your host for a newer version.', PHP_VERSION ), '', '', 'PHP is out of date' );
 			$https = 0 === strpos( home_url(), 'https://' );
-			$out[] = self::item( 'https', $https ? 'pass' : 'fail', 'high', 'Site uses HTTPS', $https ? 'Visitors connect securely.' : 'Without HTTPS, browsers mark the site "Not secure" and passwords travel unencrypted.', admin_url( 'options-general.php' ) );
+			$out[] = self::item( 'https', $https ? 'pass' : 'fail', 'high', 'Site uses HTTPS', $https ? 'Visitors connect securely.' : 'Without HTTPS, browsers mark the site "Not secure" and passwords travel unencrypted.', admin_url( 'options-general.php' ), '', 'The site does not use HTTPS' );
 			$debug = defined( 'WP_DEBUG' ) && WP_DEBUG && ( ! defined( 'WP_DEBUG_DISPLAY' ) || WP_DEBUG_DISPLAY );
-			$out[] = self::item( 'debug_display', $debug ? 'fail' : 'pass', 'medium', 'Errors are hidden from visitors', $debug ? 'WP_DEBUG shows PHP errors on the pages, which reveals file paths to attackers. Turn it off in wp-config.php.' : 'PHP errors are not shown on the site.' );
+			$out[] = self::item( 'debug_display', $debug ? 'fail' : 'pass', 'medium', 'Errors are hidden from visitors', $debug ? 'WP_DEBUG shows PHP errors on the pages, which reveals file paths to attackers. Turn it off in wp-config.php.' : 'PHP errors are not shown on the site.', '', '', 'Errors are shown to visitors' );
 			$admin = get_user_by( 'login', 'admin' );
-			$out[] = self::item( 'admin_username', $admin ? 'warn' : 'pass', 'medium', 'No user called "admin"', $admin ? '"admin" is the first username bots try. Create a new administrator with another name and delete this one.' : 'Good: bots have to guess the username too.', admin_url( 'users.php' ) );
+			$out[] = self::item( 'admin_username', $admin ? 'warn' : 'pass', 'medium', 'No user called "admin"', $admin ? '"admin" is the first username bots try. Create a new administrator with another name and delete this one.' : 'Good: bots have to guess the username too.', admin_url( 'users.php' ), '', 'There is a user called "admin"' );
 			$public = (bool) get_option( 'blog_public' );
-			$out[] = self::item( 'blog_public', $public ? 'pass' : 'fail', 'critical', 'Search engines may show the site', $public ? 'Google and others can list your pages.' : '"Discourage search engines" is ticked, so the site is hidden from Google.', admin_url( 'options-reading.php' ) );
+			$out[] = self::item( 'blog_public', $public ? 'pass' : 'fail', 'critical', 'Search engines may show the site', $public ? 'Google and others can list your pages.' : '"Discourage search engines" is ticked, so the site is hidden from Google.', admin_url( 'options-reading.php' ), '', 'The site is hidden from search engines' );
 			$inactive = 0;
 			foreach ( array_keys( get_plugins() ) as $file ) {
 				$inactive += is_plugin_active( $file ) ? 0 : 1;
 			}
-			$out[] = self::item( 'inactive_plugins', $inactive ? 'warn' : 'pass', 'low', 'No unused plugins left installed', $inactive ? sprintf( '%d plugins are installed but switched off. Delete the ones you don\'t need: their code can still be attacked.', $inactive ) : 'Every installed plugin is in use.', admin_url( 'plugins.php?plugin_status=inactive' ), 'Review' );
+			$out[] = self::item( 'inactive_plugins', $inactive ? 'warn' : 'pass', 'low', 'No unused plugins left installed', $inactive ? sprintf( 1 === $inactive ? '%d plugin is installed but switched off. Delete it if you don\'t need it: its code can still be attacked.' : '%d plugins are installed but switched off. Delete the ones you don\'t need: their code can still be attacked.', $inactive ) : 'Every installed plugin is in use.', admin_url( 'plugins.php?plugin_status=inactive' ), 'Review', 'Unused plugins are installed' );
 			$waiting = (int) wp_count_comments()->moderated;
-			$out[] = self::item( 'comment_backlog', $waiting > 500 ? 'fail' : ( $waiting > 20 ? 'warn' : 'pass' ), $waiting > 500 ? 'high' : 'medium', 'Comments are kept under control', $waiting > 20 ? sprintf( '%s comments are waiting for approval, most likely spam.', number_format_i18n( $waiting ) ) : 'No pile of waiting comments.', admin_url( 'edit-comments.php?comment_status=moderated' ), 'Review' );
+			$out[] = self::item( 'comment_backlog', $waiting > 500 ? 'fail' : ( $waiting > 20 ? 'warn' : 'pass' ), $waiting > 500 ? 'high' : 'medium', 'Comments are kept under control', $waiting > 20 ? sprintf( '%s comments are waiting for approval, most likely spam.', number_format_i18n( $waiting ) ) : 'No pile of waiting comments.', admin_url( 'edit-comments.php?comment_status=moderated' ), 'Review', 'Comments are piling up' );
 			$backup = false;
 			foreach ( array( 'updraftplus/updraftplus.php', 'backwpup/backwpup.php', 'duplicator/duplicator.php', 'all-in-one-wp-migration/all-in-one-wp-migration.php', 'jetpack/jetpack.php', 'lifeboat-backup/lifeboat-backup.php' ) as $b ) {
 				$backup = $backup || is_plugin_active( $b );
 			}
-			$out[] = self::item( 'backup_plugin', $backup ? 'pass' : 'fail', 'critical', 'The site is backed up', $backup ? 'A backup plugin is active.' : 'No backup plugin is active. If the site breaks or gets hacked there is nothing to restore.', self::plugin_url( 'lifeboat' ), 'Get Lifeboat' );
+			$out[] = self::item( 'backup_plugin', $backup ? 'pass' : 'fail', 'critical', 'The site is backed up', $backup ? 'A backup plugin is active.' : 'No backup plugin is active. If the site breaks or gets hacked there is nothing to restore.', self::plugin_url( 'lifeboat' ), 'Get Lifeboat', 'The site is not backed up' );
+			$late  = self::cron_late();
+			$out[] = self::item( 'cron_late', $late ? 'fail' : 'pass', 'high', 'Background tasks run on time', $late ? sprintf( 'Nothing has run for %s, so automatic backups, scans and clean-ups wait. %sAsk your host for a cron job that opens %s every 15 minutes, or look for a plugin or firewall rule that blocks it.', human_time_diff( time() - $late ), defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ? 'WordPress\'s own timer is switched off in wp-config.php (DISABLE_WP_CRON). ' : '', site_url( 'wp-cron.php?doing_wp_cron' ) ) : 'Automatic backups, scans and clean-ups start when they should.', '', '', 'Background tasks have stopped' );
 			return $out;
+		}
+
+		/**
+		 * Seconds the family's scheduled work is late, or 0. WordPress runs its schedule when somebody
+		 * visits, so on a quiet site being late is normal. It counts when a task still waits 15 minutes
+		 * after a visit that should have started it, or after a whole day.
+		 */
+		public static function cron_late() {
+			$first = 0;
+			foreach ( (array) _get_cron_array() as $at => $hooks ) {
+				if ( $at > time() - HOUR_IN_SECONDS ) {
+					break;
+				}
+				if ( is_array( $hooks ) && preg_grep( '/^(bastion|lifeboat|slipstream|compass|featherweight)_/', array_keys( $hooks ) ) ) {
+					$first = (int) $at;
+					break;
+				}
+			}
+			if ( ! $first ) {
+				return 0;
+			}
+			$late = time() - $first;
+			if ( $late > DAY_IN_SECONDS ) {
+				return $late;
+			}
+			$seen = get_option( 'prasat_late' );
+			if ( ! is_array( $seen ) || ! isset( $seen['due'], $seen['seen'] ) || $seen['due'] !== $first ) {
+				update_option( 'prasat_late', array( 'due' => $first, 'seen' => time() ), false );
+				return 0;
+			}
+			return time() - $seen['seen'] > 15 * MINUTE_IN_SECONDS ? $late : 0;
+		}
+
+		private static function more_time( $seconds ) {
+			if ( function_exists( 'set_time_limit' ) ) {
+				@set_time_limit( $seconds ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			}
 		}
 
 		/** Ask every installed Prasat plugin for its findings, add WordPress checks, score it, keep it. */
 		public static function run_check() {
-			if ( function_exists( 'set_time_limit' ) ) {
-				@set_time_limit( 60 ); // phpcs:ignore
-			}
+			self::more_time( 180 );
 			$pu = get_site_transient( 'update_plugins' );
 			if ( ! $pu || ! isset( $pu->last_checked ) || $pu->last_checked < time() - HOUR_IN_SECONDS ) {
-				wp_version_check();
+				// WordPress asks at most every 12 hours; "Check my website" should not call old news current.
+				foreach ( array( 'update_plugins', 'update_themes' ) as $t ) {
+					$old = get_site_transient( $t );
+					if ( is_object( $old ) && isset( $old->last_checked ) ) {
+						$old->last_checked = 0;
+						set_site_transient( $t, $old );
+					}
+				}
+				wp_version_check( array(), true );
 				wp_update_plugins();
 				wp_update_themes();
 			}
@@ -154,7 +227,11 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 					$items[]           = $it;
 				}
 			}
-			$items = apply_filters( 'prasat_site_check_items', $items );
+			$items  = apply_filters( 'prasat_site_check_items', $items );
+			$fixers = self::fixers();
+			foreach ( $items as $i => $it ) {
+				$items[ $i ]['auto'] = in_array( $it['status'], array( 'fail', 'warn' ), true ) && isset( $fixers[ $it['id'] ] ); // Smart AI Optimize can try this one.
+			}
 			$score = self::score( $items );
 			$order = array( 'fail' => 0, 'warn' => 1, 'info' => 2, 'pass' => 3 );
 			$sev   = array( 'critical' => 0, 'high' => 1, 'medium' => 2, 'low' => 3 );
@@ -326,10 +403,8 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 			if ( '' === $key ) {
 				wp_send_json_error( array( 'code' => 'no_key' ), 400 );
 			}
-			if ( function_exists( 'set_time_limit' ) ) {
-				@set_time_limit( 180 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			}
 			$check = self::run_check();
+			self::more_time( 180 );
 			$res   = wp_remote_post(
 				self::ai_relay() . '/v1/optimize',
 				array(
@@ -446,35 +521,57 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 
 		/**
 		 * The "fix it" half of Smart AI Optimize, in stages the page calls one after another:
-		 * backup → backup_status (until done) → apply; and undo for one applied fix.
+		 * backup → backup_status (until done) → apply; and undo for one applied fix. Undo needs no
+		 * Premium key: a customer who stops paying can still take changes back.
 		 */
 		public static function ajax_ai_fix() {
 			check_ajax_referer( 'prasat_site_check', 'nonce' );
 			if ( ! current_user_can( self::CAP ) ) {
 				wp_send_json_error( null, 403 );
 			}
-			if ( '' === (string) get_option( self::AI_KEY_OPTION, '' ) ) {
+			$stage = isset( $_POST['stage'] ) ? sanitize_key( wp_unslash( $_POST['stage'] ) ) : '';
+			if ( 'undo' !== $stage && ! self::has_premium() ) {
 				wp_send_json_error( array( 'code' => 'no_key' ), 400 );
 			}
-			if ( function_exists( 'set_time_limit' ) ) {
-				@set_time_limit( 120 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			}
-			$stage  = isset( $_POST['stage'] ) ? sanitize_key( wp_unslash( $_POST['stage'] ) ) : '';
+			self::more_time( 180 );
 			$backup = self::backup_provider();
+			$ready  = 'prasat_ai_backup_' . get_current_user_id(); // "a backup has just finished"
 
 			if ( 'backup' === $stage ) {
 				if ( ! $backup ) {
 					wp_send_json_success( array( 'status' => 'none' ) );
 				}
-				wp_send_json_success( self::backup_state( call_user_func( $backup['start'] ) ) );
+				delete_transient( $ready );
+				$state = self::backup_state( call_user_func( $backup['start'] ) );
+				if ( 'done' === $state['status'] ) {
+					set_transient( $ready, 1, 15 * MINUTE_IN_SECONDS );
+				}
+				wp_send_json_success( $state );
 			}
 
 			if ( 'backup_status' === $stage ) {
 				$id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
-				wp_send_json_success( $backup ? self::backup_state( call_user_func( $backup['status'], $id ) ) : array( 'status' => 'none' ) );
+				$state = $backup ? self::backup_state( call_user_func( $backup['status'], $id ) ) : array( 'status' => 'none' );
+				if ( 'done' === $state['status'] ) {
+					set_transient( $ready, 1, 15 * MINUTE_IN_SECONDS );
+				}
+				wp_send_json_success( $state );
+			}
+
+			if ( 'apply' === $stage || 'undo' === $stage ) {
+				// One at a time: a second click or tab would make the same changes (and pay for the same AI) twice.
+				require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+				if ( ! WP_Upgrader::create_lock( 'prasat_ai_fix', 5 * MINUTE_IN_SECONDS ) ) {
+					wp_send_json_error( array( 'code' => 'already_running' ), 409 );
+				}
+				register_shutdown_function( array( 'WP_Upgrader', 'release_lock' ), 'prasat_ai_fix' ); // However this request ends.
 			}
 
 			if ( 'apply' === $stage ) {
+				if ( $backup && ! get_transient( $ready ) ) {
+					wp_send_json_error( array( 'code' => 'backup_required' ), 409 );
+				}
+				delete_transient( $ready );
 				$check   = self::run_check();
 				$fixers  = self::fixers();
 				$applied = array();
@@ -483,6 +580,7 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 						continue;
 					}
 					$f = $fixers[ $it['id'] ];
+					self::more_time( 180 );
 					try {
 						$r = call_user_func( $f['apply'] );
 					} catch ( Throwable $e ) {
@@ -491,8 +589,8 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 					if ( is_array( $r ) && ! empty( $r['skip'] ) ) {
 						continue;
 					}
-					$ok        = is_array( $r ) && ! empty( $r['ok'] );
-					$applied[] = array(
+					$ok    = is_array( $r ) && ! empty( $r['ok'] );
+					$entry = array(
 						'key'      => strtolower( wp_generate_password( 10, false ) ),
 						'id'       => $it['id'],
 						'plugin'   => $f['plugin'],
@@ -504,9 +602,11 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 						'undoable' => $ok && ! empty( $f['undo'] ) && is_callable( $f['undo'] ),
 						'undone'   => false,
 					);
-				}
-				if ( $applied ) {
-					update_option( self::AI_FIX_OPTION, array_slice( array_merge( $applied, self::fix_log( false ) ), 0, 20 ), false );
+					// Saved after every fix: if the next one is cut off, this one still shows up with its Undo.
+					update_option( self::AI_FIX_OPTION, array_slice( array_merge( array( $entry ), self::fix_log( false ) ), 0, 20 ), false );
+					if ( $ok ) {
+						$applied[] = $entry['key'];
+					}
 				}
 				$after = $applied ? self::run_check() : $check;
 				wp_send_json_success(
@@ -683,6 +783,12 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 
 		/** URL of a registered plugin's assets/ folder that has the UI kit. */
 		private static function assets_url() {
+			$own = '/' . basename( dirname( __DIR__ ) ) . '/assets/'; // The styles that belong to this copy of the hub.
+			foreach ( self::$registered as $r ) {
+				if ( ! empty( $r['assets'] ) && false !== strpos( trailingslashit( $r['assets'] ), $own ) ) {
+					return trailingslashit( $r['assets'] );
+				}
+			}
 			foreach ( self::$registered as $r ) {
 				if ( ! empty( $r['assets'] ) ) {
 					return trailingslashit( $r['assets'] );
@@ -773,9 +879,9 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 				. '.pd-check__status{color:var(--pd-muted);margin:0}.pd-sev{display:flex;gap:8px;flex-wrap:wrap}.pd-sev span{font-size:12px;font-weight:600;padding:4px 10px;border-radius:6px}'
 				. '.pd-sev .s-critical{background:var(--pd-bad-bg);color:var(--pd-bad)}.pd-sev .s-high{background:var(--pd-warn-bg);color:var(--pd-warn)}.pd-sev .s-medium{background:var(--pd-indigo-soft);color:var(--pd-indigo-dark)}.pd-sev .s-low{background:var(--pd-soft);color:var(--pd-text)}.pd-sev .s-pass{background:var(--pd-ok-bg);color:var(--pd-ok)}'
 				. '.pd-ai{background:var(--pd-navy);color:#fff;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:10px}.pd-ai h2{color:#fff;font-size:18px}.pd-ai__head{display:flex;align-items:center;justify-content:space-between;gap:8px}'
-				. '.pd-ai__tag{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:3px 9px;border-radius:6px;background:#fff;color:var(--pd-navy)}.pd-ai p{margin:0;color:#CBD5E1;line-height:1.5}.pd-ai__nums{display:flex;gap:18px}.pd-ai__nums b{display:block;font-size:26px}.pd-ai__nums span{font-size:12px;color:#CBD5E1}'
+				. '.pd-ai__tag{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:3px 9px;border-radius:6px;background:#fff;color:var(--pd-navy)}.pd-ai p{margin:0;color:#CBD5E1;line-height:1.5}.pd-app .pd-ai a,.pd-app .pd-ai a:hover{color:#fff}.pd-app .pd-ai :is(a,button,input):focus-visible{outline:2px solid #A5B4FC;outline-offset:3px}.pd-ai__nums{display:flex;gap:18px}.pd-ai__nums b{display:block;font-size:26px}.pd-ai__nums span{font-size:12px;color:#CBD5E1}'
 				. '.pd-ai-btn{margin-top:4px;align-self:flex-start;min-height:52px;padding:0 24px 0 18px;border:0;border-radius:999px;background:#fff;color:var(--pd-navy);font-size:16px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:12px;cursor:pointer;box-shadow:0 10px 22px -12px rgba(45,212,191,.7);transition:transform .15s ease,box-shadow .2s ease,background-color .2s ease}'
-				. '.pd-ai-btn:hover{transform:translateY(-1px);box-shadow:0 14px 26px -12px rgba(45,212,191,.85)}.pd-ai-btn:active{transform:scale(.98)}.pd-ai-btn:focus-visible{outline:3px solid #fff;outline-offset:3px}.pd-ai-btn svg{flex:none}.pd-ai__note{font-size:13px;color:#E0E7FF}.pd-ai__note[hidden]{display:none}'
+				. '.pd-ai-btn:hover{transform:translateY(-1px);box-shadow:0 14px 26px -12px rgba(45,212,191,.85)}.pd-ai-btn:active{transform:scale(.98)}.pd-app .pd-ai .pd-ai-btn:focus-visible{outline:3px solid #fff;border-radius:999px}.pd-ai-btn svg{flex:none}.pd-ai__note{font-size:13px;color:#E0E7FF}.pd-ai__note[hidden]{display:none}'
 				. '.pd-ai-btn__temple rect{transition:transform .25s ease}.pd-ai-btn__temple rect:nth-child(2){transition-delay:.03s}.pd-ai-btn__temple rect:nth-child(3){transition-delay:.06s}.pd-ai-btn__temple rect:nth-child(4){transition-delay:.09s}'
 				. '.pd-ai-btn:hover .pd-ai-btn__temple rect:nth-child(1){transform:translateY(-2px)}.pd-ai-btn:hover .pd-ai-btn__temple rect:nth-child(2){transform:translateY(-1.3px)}.pd-ai-btn:hover .pd-ai-btn__temple rect:nth-child(3){transform:translateY(-.6px)}'
 				. '.pd-app .pd-ai-btn[aria-busy=true]::before{display:none!important}.pd-ai-btn[aria-busy=true]{cursor:progress;pointer-events:none}'
@@ -797,8 +903,8 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 				. '.pd-chart__days{display:flex;justify-content:space-between;font-size:12px;color:var(--pd-muted);margin-top:6px}'
 				. '.pd-mini{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}.pd-mini__item{display:grid;gap:8px;background:#fff;border:1px solid var(--pd-line);border-radius:12px;padding:14px 16px}.pd-mini__top{display:flex;align-items:center;gap:10px}.pd-mini__top img{width:34px;height:34px;border-radius:9px;flex:none}.pd-mini__top img.is-off{filter:grayscale(1);opacity:.55}'
 				. '.pd-mini__name{display:block;font-weight:700;color:var(--pd-ink)}.pd-mini__ver{display:block;font-size:12px;color:var(--pd-muted)}.pd-mini__foot{display:flex;align-items:center;justify-content:space-between;gap:8px}'
-				. '@media (max-width:1100px){.pd-dash__row,.pd-dash__row--wide,.pd-dash__row--2{grid-template-columns:minmax(0,1fr)}}@media (max-width:600px){.pd-health{flex-direction:column;text-align:center}.pd-app .pd-health h2{text-align:center;margin-left:0}.pd-sev{justify-content:center}.pd-check__row{grid-template-columns:20px minmax(0,1fr)}.pd-check__row .button{grid-column:2;justify-self:start}}'
-				. '.pd-ai__note p,.pd-ai__keyline,.pd-ai__msg{margin:0;font-size:13px;color:#E0E7FF}.pd-ai__note a{color:#fff}.pd-ai__msg:empty,.pd-ai__keyline[hidden],.pd-ai__note[hidden]{display:none}'
+				. '@media (max-width:1100px){.pd-dash__row,.pd-dash__row--wide,.pd-dash__row--2{grid-template-columns:minmax(0,1fr)}}@media (max-width:600px){.pd-health{flex-direction:column;text-align:center}.pd-app .pd-health h2{justify-content:center;text-align:center;margin-left:0}.pd-sev{justify-content:center}.pd-check__row{grid-template-columns:20px minmax(0,1fr)}.pd-check__row .button{grid-column:2;justify-self:start}}'
+				. '.pd-ai__note p,.pd-ai__keyline,.pd-ai__msg{margin:0;font-size:13px;color:#E0E7FF}.pd-ai__msg:empty,.pd-ai__keyline[hidden],.pd-ai__note[hidden]{display:none}'
 				. '.pd-ai__key{display:grid;gap:6px;margin-top:8px}.pd-ai__key label{font-size:12px;font-weight:600;color:#fff}.pd-ai__key span{display:flex;gap:8px}.pd-ai__key input{flex:1;min-width:0;border-radius:8px;border:1px solid #64748B;padding:6px 10px}.pd-ai__remove{background:none;border:0;padding:0;color:#fff;text-decoration:underline;cursor:pointer;font:inherit}'
 				. '.pd-plan__meta{font-size:12px}.pd-plan__summary{font-size:15px;line-height:1.55;color:var(--pd-ink);margin:0 0 6px}.pd-plan__summary:empty{display:none}'
 				. '.pd-fixed{background:var(--pd-ok-bg);border-radius:12px;padding:14px 16px;margin:0 0 14px}.pd-app .pd-fixed h3{margin:0 0 4px;font-size:14px;color:var(--pd-ink)}.pd-fixed__note{margin:0 0 6px;font-size:13px;color:var(--pd-text)}.pd-fixed__note:empty{display:none}.pd-fixed[hidden]{display:none}.pd-fixed__list{margin:0;list-style:none}.pd-fixed__row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;margin:0;border-top:1px solid rgba(12,29,63,.08)}.pd-fixed__row:first-child{border-top:0}.pd-fixed__did{display:block;color:var(--pd-ink);font-weight:600}.pd-fixed__when{display:block;font-size:12px;color:var(--pd-muted)}.pd-fixed__row.is-undone .pd-fixed__did{font-weight:400;color:var(--pd-muted);text-decoration:line-through}.pd-plan__busy:empty{display:none}.pd-plan__busy .pd-loader{margin:10px 0}'
@@ -806,6 +912,8 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 				. '.pd-plan__steps li::before{content:counter(pd-step);width:26px;height:26px;border-radius:50%;background:var(--pd-navy);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700}'
 				. '.pd-plan__title{display:block;font-weight:700;color:var(--pd-ink)}.pd-plan__why,.pd-plan__how{display:block;font-size:13px;margin-top:3px;color:var(--pd-text)}.pd-plan__why{color:var(--pd-muted)}.pd-plan__tags{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}'
 				. '@media (max-width:600px){.pd-plan__steps li{grid-template-columns:28px minmax(0,1fr)}.pd-plan__steps li .button{grid-column:2;justify-self:start}}'
+				. '.pd-ask{max-width:520px;width:calc(100% - 32px);border:0;border-radius:14px;padding:22px;color:var(--pd-text);box-shadow:0 24px 60px rgba(12,29,63,.35)}.pd-ask::backdrop{background:rgba(12,29,63,.55)}.pd-app .pd-ask h2{margin:0 0 8px;font-size:18px}.pd-ask p{margin:0 0 10px;line-height:1.5}.pd-ask ul{margin:0 0 14px;padding:0;list-style:none}.pd-ask li{display:flex;gap:10px;margin:0;padding:8px 0;border-top:1px solid #F1F0EE;color:var(--pd-ink);font-weight:600}.pd-ask .pd-actions{gap:8px}'
+				. 'html[lang^="km"] :is(.pd-ai__tag,.pd-tile__area,.pd-check__group h3){letter-spacing:0;text-transform:none;font-size:12px;line-height:1.6}'
 				. '@media (prefers-reduced-motion:reduce){.pd-ai-btn,.pd-ai-btn__temple rect{transition:none;animation:none!important}.pd-ai-btn[aria-busy=true] .pd-ai-btn__temple rect{opacity:.6}}';
 		}
 
@@ -817,20 +925,22 @@ document.querySelectorAll('.pd-job[data-pct]').forEach(function(j){if(!window.Pr
 if(!C||!card)return;
 var run=card.querySelector('.pd-check__run'),status=card.querySelector('.pd-check__status'),ring=card.querySelector('.pd-check__ring'),sev=card.querySelector('.pd-sev');
 var fix=document.getElementById('pd-fix'),list=fix?fix.querySelector('.pd-fix__list'):null,more=fix?fix.querySelector('.pd-fix__more'):null,out=fix?fix.querySelector('.pd-check__results'):null,count=fix?fix.querySelector('.pd-fix__count'):null;
-var aiFix=document.querySelector('[data-ai="todo"]');
+var aiFix=document.querySelector('[data-ai="todo"]'),aiLab=document.querySelector('[data-ai="todo-label"]');
+function things(n){return n+(n===1?' thing':' things')+' to do';}
 var SEV={critical:'Critical',high:'High',medium:'Medium',low:'Low'},AREA={wordpress:'WordPress',bastion:'Security',lifeboat:'Backups',slipstream:'Speed',compass:'Search (SEO)',featherweight:'Images'};
 function el(t,c,txt){var e=document.createElement(t);if(c)e.className=c;if(txt!=null)e.textContent=txt;return e;}
+var moreText='';
 function ago(ts){var s=Math.round(Date.now()/1000-ts);if(s<90)return 'just now';if(s<5400)return Math.round(s/60)+' minutes ago';if(s<129600)return Math.round(s/3600)+' hours ago';return Math.round(s/86400)+' days ago';}
 function row(it){var li=el('li','pd-check__row'),tick=el('span','pd-tick'+(it.status==='fail'?' pd-tick--bad':it.status==='warn'?' pd-tick--warn':it.status==='info'?' pd-tick--info':''),it.status==='pass'?'✓':(it.status==='info'?'i':'!'));tick.setAttribute('aria-hidden','true');
 var body=el('div');body.appendChild(el('span','pd-check__title',it.title));if(it.detail)body.appendChild(el('span','pd-check__detail',it.detail));
 if(it.status!=='pass'&&it.status!=='info'){var meta=el('span','pd-check__meta');meta.appendChild(el('span','pd-badge'+(it.severity==='critical'||it.severity==='high'?' pd-badge--bad':' pd-badge--warn'),SEV[it.severity]||''));meta.appendChild(el('span','pd-badge',(C.names&&C.names[it.plugin])||it.plugin));body.appendChild(meta);}
-li.appendChild(tick);li.appendChild(body);if(it.fix_url&&it.status!=='pass'){var a=el('a','button',it.fix_label||'Fix');a.href=it.fix_url;if(a.host!==location.host){a.target='_blank';a.rel='noopener';}li.appendChild(a);}return li;}
+li.appendChild(tick);li.appendChild(body);if(it.fix_url&&it.status!=='pass'){var a=el('a','button',it.fix_label||'Fix');a.href=it.fix_url;a.appendChild(el('span','screen-reader-text',': '+it.title));if(a.host!==location.host){a.target='_blank';a.rel='noopener';}li.appendChild(a);}return li;}
 function show(r){if(!r||!r.items)return;var tone=r.score>=75?'good':r.score>=50?'warn':'bad';card.classList.remove('pd-check--good','pd-check--warn','pd-check--bad');card.classList.add('pd-check--'+tone);
 ring.style.setProperty('--p',r.score);ring.querySelector('.pd-check__grade').textContent=r.grade;ring.querySelector('.pd-check__num').textContent=r.score+'/100';ring.setAttribute('aria-label','Website score '+r.score+' out of 100, grade '+r.grade);
 run.textContent='Check again';var todo=r.items.filter(function(i){return i.status==='fail'||i.status==='warn';}),passed=r.items.filter(function(i){return i.status==='pass';});
-status.textContent='Checked '+ago(r.time)+' · '+(todo.length?todo.length+' things to do':'nothing to do');
+status.textContent='Checked '+ago(r.time)+' · '+(todo.length?things(todo.length):'nothing to do');
 if(sev){sev.textContent='';var n={critical:0,high:0,medium:0,low:0};todo.forEach(function(i){n[i.severity]=(n[i.severity]||0)+1;});['critical','high','medium','low'].forEach(function(k){if(n[k])sev.appendChild(el('span','s-'+k,n[k]+' '+k));});sev.appendChild(el('span','s-pass',passed.length+' passed'));}
-if(aiFix)aiFix.textContent=String(todo.length);
+if(aiFix)aiFix.textContent=String(todo.length);if(aiLab)aiLab.textContent=todo.length===1?'thing to optimize':'things to optimize';
 if(!list)return;list.textContent='';if(count)count.textContent=todo.length?todo.length+' to do':'';
 if(!todo.length)list.appendChild(el('li','pd-check__good','Everything checked is in good shape.'));
 todo.slice(0,5).forEach(function(i){list.appendChild(row(i));});
@@ -839,17 +949,17 @@ var rest=todo.slice(5),groups={},keys=[];rest.forEach(function(i){if(!groups[i.p
 keys.forEach(function(k){var g=el('div','pd-check__group');g.appendChild(el('h3',null,AREA[k]||k));var ul=el('ul','pd-fix__list');groups[k].forEach(function(i){ul.appendChild(row(i));});g.appendChild(ul);out.appendChild(g);});
 if(r.missing&&r.missing.length){var g2=el('div','pd-check__group');g2.appendChild(el('h3',null,'Not covered yet'));var ul2=el('ul','pd-fix__list');r.missing.forEach(function(m){ul2.appendChild(row({status:'info',severity:'low',plugin:m.id,title:m.name,detail:m.desc,fix_url:m.url||'https://www.prasatdigital.com/plugins',fix_label:'Learn more'}));});g2.appendChild(ul2);out.appendChild(g2);}
 if(passed.length){var d=el('details','pd-check__passed');d.appendChild(el('summary',null,passed.length+' checks passed'));var ul3=el('ul','pd-fix__list');passed.forEach(function(i){ul3.appendChild(row(i));});d.appendChild(ul3);out.appendChild(d);}
-if(more){var hasMore=out.childNodes.length>0;more.hidden=!hasMore;more.setAttribute('aria-expanded','false');more.textContent=rest.length?'Show '+rest.length+' more and passed checks':'Show passed checks';}}
-if(more)more.addEventListener('click',function(){var open=out.hidden;out.hidden=!open;more.setAttribute('aria-expanded',open?'true':'false');more.textContent=open?'Show less':(more.textContent);});
+if(more){var hasMore=out.childNodes.length>0;more.hidden=!hasMore;more.setAttribute('aria-expanded','false');moreText=rest.length?'Show '+rest.length+' more and passed checks':'Show passed checks';more.textContent=moreText;}}
+if(more)more.addEventListener('click',function(){var open=out.hidden;out.hidden=!open;more.setAttribute('aria-expanded',open?'true':'false');more.textContent=open?'Show less':moreText;});
 run.addEventListener('click',function(){run.setAttribute('aria-busy','true');status.textContent='Checking your website…';
 var L=window.PrasatUI?PrasatUI.loader('build',{size:'lg'}):null;if(L){ring.hidden=true;ring.parentNode.insertBefore(L.el,ring);}
 var b=new FormData();b.append('action','prasat_site_check');b.append('nonce',C.nonce);
 fetch(C.ajax,{method:'POST',credentials:'same-origin',body:b}).then(function(r){return r.json();}).then(function(j){if(!j||!j.success)throw 0;C.last=j.data;show(j.data);}).catch(function(){status.textContent='The check could not finish. Please reload and try again.';}).then(function(){if(L){L.el.remove();ring.hidden=false;}run.removeAttribute('aria-busy');});});
 if(C.last)show(C.last);
 var ai=document.querySelector('.pd-ai-btn'),note=document.getElementById('pd-ai-note'),msg=document.querySelector('.pd-ai__msg'),keyline=document.querySelector('.pd-ai__keyline'),kf=document.querySelector('.pd-ai__key'),plan=document.getElementById('pd-ai-plan');
-var ERR={no_key:'Add your Premium key first.',invalid_premium_key:'That Premium key was not accepted. Check it and save it again.',bad_key_format:'That does not look like a Premium key.',busy:'Smart AI Optimize is busy right now. Please try again in a minute.',relay_not_configured:'Smart AI Optimize is not switched on yet.',relay_key_invalid:'Smart AI Optimize is not switched on yet.',refused:'The AI could not make a plan for this report.',unreachable:'Could not reach Smart AI Optimize. Please try again shortly.'};
+var ERR={no_key:'Add your Premium key first.',invalid_premium_key:'That Premium key was not accepted. Check it and save it again.',bad_key_format:'That does not look like a Premium key.',busy:'Smart AI Optimize is busy right now. Please try again in a minute.',relay_not_configured:'Smart AI Optimize is not switched on yet.',relay_key_invalid:'Smart AI Optimize is not switched on yet.',refused:'The AI could not make a plan for this report.',unreachable:'Could not reach Smart AI Optimize. Please try again shortly.',already_running:'Smart AI Optimize is already working, maybe in another tab. Please wait a few minutes.',backup_required:'A fresh backup is needed first. Click "Optimize with AI" again.'};
 var EFF={quick:'Under 5 min',medium:'Under 30 min',involved:'Takes longer'},RISK={safe:['Safe','pd-badge--ok'],'backup-first':['Back up first','pd-badge--warn'],expert:['Ask a developer','pd-badge--bad']};
-function post(a,extra){var b=new FormData();b.append('action',a);b.append('nonce',C.nonce);for(var k in extra)b.append(k,extra[k]);return fetch(C.ajax,{method:'POST',credentials:'same-origin',body:b}).then(function(r){return r.json().catch(function(){return {success:false,data:{code:'unreachable'}};});});}
+function post(a,extra){var b=new FormData();b.append('action',a);b.append('nonce',C.nonce);for(var k in extra)b.append(k,extra[k]);return fetch(C.ajax,{method:'POST',credentials:'same-origin',body:b}).then(function(r){return r.json();}).catch(function(){return {success:false,data:{code:'unreachable'}};});}
 function say(t){if(msg)msg.textContent=t||'';}
 function findItem(id){var it=null;(C.last&&C.last.items||[]).forEach(function(i){if(i.id===id)it=i;});return it;}
 function renderPlan(p){if(!plan||!p)return;plan.hidden=false;plan.querySelector('.pd-plan__busy').textContent='';plan.querySelector('.pd-plan__summary').textContent=p.summary||'';plan.querySelector('.pd-plan__meta').textContent='Made '+ago(p.time)+(p.model?' · by '+(p.provider==='deepseek'?'DeepSeek':'Claude'):'');
@@ -862,24 +972,35 @@ function renderFixes(list,text){if(!fixed)return;var ul=fixed.querySelector('.pd
 rows.forEach(function(e){var good=e.ok&&!e.undone,li=el('li','pd-fixed__row'+(e.ok?'':' is-failed')+(e.undone?' is-undone':'')),t=el('span','pd-tick'+(good?'':' pd-tick--warn'),good?'✓':(e.undone?'↺':'!'));t.setAttribute('aria-hidden','true');li.appendChild(t);
 var b=el('div');b.appendChild(el('span','pd-fixed__did',e.did||e.title));b.appendChild(el('span','pd-fixed__when',(e.undone?'Undone ':e.ok?'':'Not changed · ')+ago(e.undone||e.time)));li.appendChild(b);
 if(e.undoable&&!e.undone){var u=el('button','button pd-fixed__undo','Undo');u.type='button';u.setAttribute('aria-label','Undo: '+(e.did||e.title));u.addEventListener('click',function(){undo(e.key,u);});li.appendChild(u);}ul.appendChild(li);});}
-function undo(key,btn){btn.setAttribute('aria-busy','true');btn.disabled=true;post('prasat_ai_fix',{stage:'undo',key:key}).then(function(j){var d=j&&j.data||{};if(j&&j.success){C.fixes=d.fixes;if(d.check){C.last=d.check;show(d.check);}renderFixes(d.fixes);say('Change undone.');}else{btn.disabled=false;btn.removeAttribute('aria-busy');say(d.message||'Could not undo that change.');}});}
+function undo(key,btn){if(btn.getAttribute('aria-busy')==='true')return;btn.setAttribute('aria-busy','true');post('prasat_ai_fix',{stage:'undo',key:key}).then(function(j){var d=j&&j.data||{};if(j&&j.success){C.fixes=d.fixes;if(d.check){C.last=d.check;show(d.check);}renderFixes(d.fixes);say('Change undone.');var h=document.getElementById('pd-fixed-t');if(h)h.focus();}else{btn.removeAttribute('aria-busy');say(d.message||ERR[d.code]||'Could not undo that change.');}});}
 function stage(t,sub){label(t);var b=plan.querySelector('.pd-plan__busy');b.textContent='';if(window.PrasatUI){var L=PrasatUI.loader('glow',{text:sub});b.appendChild(L.el);}else b.textContent=sub;}
 function optimize(){if(ai.getAttribute('aria-busy')==='true')return;clearTimeout(doneT);ai.removeAttribute('data-state');ai.setAttribute('aria-busy','true');say('');plan.hidden=false;plan.querySelector('.pd-plan__summary').textContent='';plan.querySelector('.pd-plan__steps').textContent='';plan.querySelector('.pd-plan__meta').textContent='';if(fixed)fixed.querySelector('.pd-fixed__note').textContent='';
 plan.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'nearest'});
-stage('Backing up…','Lifeboat is saving a backup of your database before anything changes…');
-post('prasat_ai_fix',{stage:'backup'}).then(function(j){var d=j&&j.data||{};if(!j||!j.success){if(d.code==='no_key'){note.hidden=false;}return makePlan();}
+stage('Checking…','Looking at your website first…');
+post('prasat_site_check',{}).then(function(j){var d=j&&j.data;if(!j||!j.success||!d||!d.items){return stopped('The check could not finish, so nothing was changed. Please try again.');}C.last=d;show(d);
+var can=d.items.filter(function(i){return i.auto;});if(!can.length)return makePlan();
+ask(can,function(go){if(go==='all')return startFixes();if(go==='plan')return makePlan();stopped('Nothing was changed.');});});}
+function stopped(t){label('Optimize with AI');plan.querySelector('.pd-plan__busy').textContent='';if(C.plan)renderPlan(C.plan);renderFixes(C.fixes);if(!C.plan&&!(C.fixes&&C.fixes.length))plan.hidden=true;say(t);ai.removeAttribute('aria-busy');ai.focus();}
+function ask(items,then){var d=document.createElement('dialog');if(!d.showModal){then(window.confirm('Fix '+items.length+(items.length===1?' thing':' things')+' for you now? You can undo each change.')?'all':'plan');return;}
+d.className='pd-ask';d.setAttribute('aria-labelledby','pd-ask-t');var h=el('h2',null,items.length===1?'Fix this for you?':'Fix these '+items.length+' things for you?');h.id='pd-ask-t';d.appendChild(h);
+d.appendChild(el('p',null,(C.backup?'Lifeboat saves a backup of your database first. ':'No backup plugin is active. ')+'You can undo each change afterwards. What needs a person stays in the plan.'));
+var ul=el('ul');items.forEach(function(i){var li=el('li'),t=el('span','pd-tick pd-tick--warn','!');t.setAttribute('aria-hidden','true');li.appendChild(t);li.appendChild(el('span',null,i.title));ul.appendChild(li);});d.appendChild(ul);
+var bar=el('div','pd-actions'),pick='';[['all',C.backup?'Back up and fix':'Fix','button button-primary'],['plan','Only write the plan','button'],['','Cancel','button button-link']].forEach(function(o){var b=el('button',o[2],o[1]);b.type='button';b.addEventListener('click',function(){pick=o[0];d.close();});bar.appendChild(b);});d.appendChild(bar);
+d.addEventListener('close',function(){d.remove();then(pick);});card.closest('.pd-app').appendChild(d);d.showModal();}
+function startFixes(){if(!C.backup)return applyFixes('No backup plugin is active, so only changes that can be undone were made.');stage('Backing up…','Lifeboat is saving a backup of your database before anything changes…');
+post('prasat_ai_fix',{stage:'backup'}).then(function(j){var d=j&&j.data||{};if(!j||!j.success){if(d.code==='no_key'){note.hidden=false;}return stopped(ERR[d.code]||'The backup could not start, so nothing was changed.');}
 if(d.status==='none')return applyFixes('No backup plugin is active, so only changes that can be undone were made.');if(d.status==='done')return applyFixes('');if(d.status==='running')return waitBackup(d.id,Date.now());
 renderFixes(C.fixes,'The backup could not start'+(d.message?' ('+d.message+')':'')+', so nothing was changed.');makePlan();});}
-function waitBackup(id,t0){setTimeout(function(){post('prasat_ai_fix',{stage:'backup_status',id:id}).then(function(j){var d=j&&j.data||{};if(d.status==='done')return applyFixes('');
+function waitBackup(id,t0,lost){setTimeout(function(){post('prasat_ai_fix',{stage:'backup_status',id:id}).then(function(j){var d=j&&j.data||{};if(d.code==='unreachable'&&(lost||0)<10)return waitBackup(id,t0,(lost||0)+1);if(d.status==='done')return applyFixes('');
 if(d.status==='running'&&Date.now()-t0<900000){stage('Backing up…','Lifeboat is saving a backup before anything changes…'+(d.percent?' '+d.percent+'%':''));return waitBackup(id,t0);}
 renderFixes(C.fixes,'The backup did not finish'+(d.message?' ('+d.message+')':'')+', so nothing was changed.');makePlan();});},2500);}
 function applyFixes(first){stage('Fixing…','Making the fixes that are safe to make…');post('prasat_ai_fix',{stage:'apply'}).then(function(j){var d=j&&j.data||{};if(j&&j.success){C.fixes=d.fixes;if(d.check){C.last=d.check;show(d.check);}
-var t=d.applied?((first||'Lifeboat backed up your database first.')+' Score '+d.before+' → '+d.check.score+'. Each change can be undone.'):'Nothing could be fixed automatically this time.';renderFixes(d.fixes,t);}else renderFixes(C.fixes,'The fixes could not run, so nothing was changed.');makePlan();});}
+var t=d.applied?((first||'Lifeboat backed up your database first.')+(d.check.score>d.before?' Score '+d.before+' → '+d.check.score+'.':(d.check.score===79||d.check.score===49?' The score stays at '+d.check.score+' until the '+(d.check.score===49?'critical':'high-priority')+' points are done.':''))+' Each change can be undone.'):'Nothing could be fixed automatically this time.';renderFixes(d.fixes,t);}else if(d.code==='unreachable'){renderFixes(C.fixes);return stopped('The connection was lost, so some changes may have been made. Reload this page to see them.');}else renderFixes(C.fixes,(ERR[d.code]||'The fixes could not run.')+' Nothing was changed.');makePlan();});}
 function makePlan(){stage('Writing your plan…','The AI is writing a plan for what is left…');var busy=plan.querySelector('.pd-plan__busy');
 post('prasat_ai_optimize',{}).then(function(j){var d=j&&j.data||{};if(d.check){C.last=d.check;show(d.check);}if(j&&j.success){C.plan=d.plan;renderPlan(d.plan);say('Done.');ai.setAttribute('data-state','done');label('Done');doneT=setTimeout(function(){ai.removeAttribute('data-state');label('Optimize with AI');},2400);}else{label('Optimize with AI');busy.textContent='';if(C.plan)renderPlan(C.plan);else if(!C.fixes||!C.fixes.length)plan.hidden=true;say(ERR[d.code]||'Smart AI Optimize could not finish. Please try again.');if(d.code==='invalid_premium_key'||d.code==='no_key'){note.hidden=false;}}}).then(function(){ai.removeAttribute('aria-busy');});}
 if(ai)ai.addEventListener('click',function(){if(C.ai){optimize();return;}note.hidden=false;var inp=document.getElementById('pd-ai-key');if(inp)inp.focus();});
 if(kf)kf.addEventListener('submit',function(e){e.preventDefault();var inp=document.getElementById('pd-ai-key'),btn=kf.querySelector('button');btn.setAttribute('aria-busy','true');post('prasat_ai_key',{key:inp.value}).then(function(j){if(j&&j.success){C.ai=true;inp.value='';note.hidden=true;keyline.hidden=false;say('Key saved. Click "Optimize with AI".');ai.focus();}else{say(ERR[j&&j.data&&j.data.code]||'Could not save the key.');}}).then(function(){btn.removeAttribute('aria-busy');});});
-var rm=document.querySelector('.pd-ai__remove');if(rm)rm.addEventListener('click',function(){post('prasat_ai_key',{key:''}).then(function(j){if(j&&j.success){C.ai=false;C.plan=null;keyline.hidden=true;if(plan)plan.hidden=true;say('Premium key removed.');}});});
+var rm=document.querySelector('.pd-ai__remove');if(rm)rm.addEventListener('click',function(){post('prasat_ai_key',{key:''}).then(function(j){if(j&&j.success){C.ai=false;C.plan=null;keyline.hidden=true;if(plan&&!(C.fixes&&C.fixes.length))plan.hidden=true;else if(plan){plan.querySelector('.pd-plan__summary').textContent='';plan.querySelector('.pd-plan__steps').textContent='';plan.querySelector('.pd-plan__meta').textContent='';}say('Premium key removed. You can still undo changes.');ai.focus();}});});
 if(C.plan)renderPlan(C.plan);
 if(C.fixes&&C.fixes.length)renderFixes(C.fixes);
 })();
@@ -943,9 +1064,9 @@ JS;
 
 						<section class="pd-ai" aria-labelledby="pd-ai-t">
 							<div class="pd-ai__head"><h2 id="pd-ai-t">Smart AI Optimize</h2><span class="pd-ai__tag">Premium</span></div>
-							<p>Backs up first, fixes what is safe to fix, then guides you through the rest.</p>
-							<div class="pd-ai__nums"><div><b data-ai="todo"><?php echo (int) $todo; ?></b><span>things to optimize</span></div><div><b>1</b><span>click</span></div></div>
-							<button type="button" class="pd-ai-btn" aria-describedby="pd-ai-note">
+							<p id="pd-ai-desc"><?php echo self::backup_provider() ? 'Backs up first, fixes what is safe to fix, then guides you through the rest. You see the list before anything changes.' : 'Fixes what is safe to fix, then guides you through the rest. No backup plugin is active, so only changes you can undo are made, and you see the list first.'; ?></p>
+							<div class="pd-ai__nums"><div><b data-ai="todo"><?php echo is_array( $last ) ? (int) $todo : '?'; ?></b><span data-ai="todo-label"><?php echo is_array( $last ) ? ( 1 === $todo ? 'thing to optimize' : 'things to optimize' ) : 'not checked yet'; ?></span></div><div><b>1</b><span>click</span></div></div>
+							<button type="button" class="pd-ai-btn" aria-describedby="pd-ai-desc">
 								<svg class="pd-ai-btn__temple" width="30" height="25" viewBox="8 7 48 40" aria-hidden="true" focusable="false"><defs><linearGradient id="pd-ai-temple-g" x1="0" y1="9" x2="0" y2="42" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2DD4BF"/><stop offset="1" stop-color="#4F46E5"/></linearGradient></defs><g fill="url(#pd-ai-temple-g)"><rect x="25" y="9" width="14" height="6" rx=".6"/><rect x="20" y="18" width="24" height="6" rx=".6"/><rect x="15" y="27" width="34" height="6" rx=".6"/><rect x="10" y="36" width="44" height="6" rx=".6"/></g></svg>
 								<svg class="pd-ai-btn__ok" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
 								<span class="pd-ai-btn__label">Optimize with AI</span>
@@ -966,7 +1087,7 @@ JS;
 						<div class="pd-card__head"><h2 id="pd-plan-t">Your Smart AI plan</h2><span class="pd-plan__meta"></span></div>
 						<div class="pd-plan__busy"></div>
 						<div class="pd-fixed" hidden>
-							<h3>Fixed for you</h3>
+							<h3 id="pd-fixed-t" tabindex="-1">Fixed for you</h3>
 							<p class="pd-fixed__note"></p>
 							<ul class="pd-fixed__list"></ul>
 						</div>

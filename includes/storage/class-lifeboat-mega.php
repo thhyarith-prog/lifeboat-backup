@@ -202,7 +202,7 @@ class Lifeboat_Mega extends Lifeboat_Destination {
 			}
 			if ( $code < 0 ) {
 				$msg = isset( self::$errors[ $code ] ) ? self::$errors[ $code ] : 'error ' . $code;
-				throw new Lifeboat_Remote_Exception( 'MEGA: ' . $msg, false );
+				throw new Lifeboat_Remote_Exception( 'MEGA: ' . $msg, false, -9 === $code ); // -9: the folder or file is gone.
 			}
 			return is_array( $j ) && isset( $j[0] ) ? $j[0] : $j;
 		}
@@ -387,13 +387,14 @@ class Lifeboat_Mega extends Lifeboat_Destination {
 		$enc    = '';
 		$offset = $start;
 		$macs   = array();
+		$ci     = (int) $s['ci']; // Saved only when this piece has arrived.
 		while ( $offset < $size && strlen( $enc ) < $this->chunk_size() ) {
-			$len    = min( self::mac_chunk_len( $s['ci'] ), $size - $offset );
+			$len    = min( self::mac_chunk_len( $ci ), $size - $offset );
 			$plain  = (string) fread( $fh, $len );
 			$macs[] = self::b64e( self::chunk_mac( $plain, $key, $nonce ) );
 			$enc   .= self::ctr( $plain, $key, $nonce, $offset );
 			$offset += strlen( $plain );
-			$s['ci']++;
+			$ci++;
 		}
 		fclose( $fh );
 
@@ -407,11 +408,11 @@ class Lifeboat_Mega extends Lifeboat_Destination {
 		);
 		$body = trim( $r['body'] );
 		if ( 200 !== $r['code'] || preg_match( '/^-\d+$/', $body ) ) {
-			$s['ci'] -= count( $macs );
 			throw new Lifeboat_Remote_Exception( 'MEGA upload failed: ' . ( $body ? $body : 'HTTP ' . $r['code'] ), true, '-3' !== $body );
 		}
 		$s['macs']   = array_merge( $s['macs'], $macs );
 		$s['offset'] = $offset;
+		$s['ci']     = $ci;
 		if ( $offset < $size ) {
 			return false;
 		}

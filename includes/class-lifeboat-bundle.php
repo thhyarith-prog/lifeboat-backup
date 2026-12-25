@@ -185,16 +185,46 @@ class Lifeboat_Bundle {
 		if ( $index[ self::MANIFEST ]['size'] <= self::MANIFEST_MAX ) {
 			$m = json_decode( (string) file_get_contents( $file, false, null, $index[ self::MANIFEST ]['at'], $index[ self::MANIFEST ]['size'] ), true ); // phpcs:ignore
 		}
-		if ( ! is_array( $m ) || empty( $m['id'] ) || empty( $m['parts'] ) || ! is_array( $m['parts'] ) || empty( $m['components'] ) || ! preg_match( '/^[A-Za-z0-9-]{8,64}$/', (string) $m['id'] ) ) {
-			throw new RuntimeException( __( 'The backup manifest is missing or damaged.', 'lifeboat-backup' ) );
-		}
+		self::check( $m );
 		foreach ( $m['parts'] as $name => $p ) {
-			if ( ! isset( $index[ $name ], $p['size'], $p['component'], $p['members'], $p['sha1'] ) || $index[ $name ]['size'] !== (int) $p['size'] ) {
+			if ( ! isset( $index[ $name ], $p['sha1'] ) || $index[ $name ]['size'] !== (int) $p['size'] ) {
 				throw new RuntimeException( sprintf( __( '%s is missing or damaged in this backup file.', 'lifeboat-backup' ), $name ) );
 			}
 			$m['parts'][ $name ]['at'] = $index[ $name ]['at'];
 		}
 		return $m;
+	}
+
+	/**
+	 * Is this a manifest Lifeboat could have written? The file may come from anywhere.
+	 *
+	 * @throws RuntimeException When it is not.
+	 */
+	public static function check( $m ) {
+		$ok = is_array( $m ) && isset( $m['id'], $m['time'], $m['parts'], $m['components'] )
+			&& is_string( $m['id'] ) && preg_match( '/^\d{4}-\d{2}-\d{2}-\d{6}-[a-z0-9]{6}$/D', $m['id'] )
+			&& is_int( $m['time'] ) && $m['time'] > 0 && $m['time'] <= time() + DAY_IN_SECONDS
+			&& is_array( $m['components'] ) && $m['components'] && ! array_diff( array_filter( $m['components'], 'is_string' ), Lifeboat_Settings::COMPONENTS ) && count( $m['components'] ) === count( array_filter( $m['components'], 'is_string' ) )
+			&& is_array( $m['parts'] ) && $m['parts'];
+		foreach ( array( 'trigger', 'home', 'siteurl', 'prefix', 'bundle' ) as $k ) {
+			$ok = $ok && ( ! isset( $m[ $k ] ) || is_string( $m[ $k ] ) );
+		}
+		$ok = $ok && ( empty( $m['encryption'] ) || is_array( $m['encryption'] ) );
+		foreach ( $ok ? $m['parts'] : array() as $name => $p ) {
+			$ok = $ok && is_string( $name ) && preg_match( '/^[A-Za-z0-9][A-Za-z0-9._-]{0,190}$/D', $name ) && is_array( $p )
+				&& isset( $p['size'], $p['component'], $p['members'] ) && is_int( $p['size'] ) && in_array( $p['component'], Lifeboat_Settings::COMPONENTS, true )
+				&& is_array( $p['members'] ) && count( $p['members'] ) === count( array_filter( $p['members'], 'is_int' ) )
+				&& ( ! isset( $p['sha1'] ) || is_string( $p['sha1'] ) ) && ( ! isset( $p['plain_size'] ) || is_int( $p['plain_size'] ) );
+		}
+		if ( ! $ok ) {
+			throw new RuntimeException( __( 'The backup manifest is missing or damaged.', 'lifeboat-backup' ) );
+		}
+	}
+
+	/** SHA-256 of a backup's manifest, which in turn holds the checksum of every archive. */
+	public static function fingerprint( $file, $bundle = true ) {
+		$at = $bundle ? self::index( $file )[ self::MANIFEST ] : null;
+		return hash( 'sha256', $at ? (string) file_get_contents( $file, false, null, $at['at'], min( $at['size'], self::MANIFEST_MAX ) ) : (string) file_get_contents( $file ) ); // phpcs:ignore
 	}
 
 	public static function sha1_range( $file, $at, $size ) {
@@ -222,6 +252,18 @@ class Lifeboat_Bundle {
 		$id  = $m['id'];
 		$dir = Lifeboat_History::local_dir( $id );
 		$old = Lifeboat_History::get( $id );
+		$fp  = self::fingerprint( $file );
+		if ( $old ) {
+			// A backup this site knows: it must be that one, not a file that only carries its name.
+			$same = empty( $old['manifest_sha256'] ) || empty( $old['bundle'] ) || hash_equals( $old['manifest_sha256'], $fp );
+			foreach ( $m['parts'] as $name => $p ) {
+				$same = $same && ( ! empty( $old['bundle'] ) || ( isset( $old['files'][ $name ]['sha1'] ) && $old['files'][ $name ]['sha1'] === $p['sha1'] ) );
+				$same = $same && ( empty( $old['encryption'] ) || ! empty( $p['enc'] ) );
+			}
+			if ( ! $same ) {
+				throw new RuntimeException( __( 'This file has the name of a backup this site made, but it was changed since. It was not added.', 'lifeboat-backup' ) );
+			}
+		}
 		if ( Lifeboat_History::has_local( $id ) ) {
 			@unlink( $file ); // phpcs:ignore -- The same backup is already here.
 		} else {
@@ -236,11 +278,15 @@ class Lifeboat_Bundle {
 			$m['bundle'] = $name;
 			Lifeboat_Util::write_json( $dir . '/' . self::MANIFEST, $m );
 		}
-		if ( $old ) {
+		if ( $old && ( ! empty( $old['bundle'] ) || empty( $m['bundle'] ) || ! is_file( $dir . '/' . $m['bundle'] ) ) ) {
 			$old['local'] = true;
 			Lifeboat_History::put( $old );
 		} else {
-			Lifeboat_History::put( Lifeboat_History::entry_from_manifest( Lifeboat_Util::read_json( $dir . '/' . self::MANIFEST ) ) );
+			$entry                    = Lifeboat_History::entry_from_manifest( Lifeboat_Util::read_json( $dir . '/' . self::MANIFEST ) );
+			$entry['manifest_sha256'] = $fp;
+			$entry['imported']        = ! $old;
+			$entry['remote']          = $old ? $old['remote'] : array();
+			Lifeboat_History::put( $entry );
 		}
 		return $id;
 	}
@@ -250,7 +296,7 @@ class Lifeboat_Bundle {
 		foreach ( (array) glob( Lifeboat_Util::backup_dir() . '/*.tar' ) as $f ) {
 			try {
 				self::adopt( $f );
-			} catch ( RuntimeException $e ) {
+			} catch ( Throwable $e ) {
 				continue; // Still being copied, or not one of ours.
 			}
 		}

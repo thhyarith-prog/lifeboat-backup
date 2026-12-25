@@ -3,7 +3,7 @@ Tags: backup, google drive, onedrive, dropbox, encryption
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -82,6 +82,19 @@ Yes, on purpose. It trades speed for keeping your site responsive. Use Rush for 
 * Interface fonts: Inter (The Inter Project Authors) and Noto Sans Khmer (Google), both under the SIL Open Font License 1.1. They are bundled in `assets/fonts`, so the admin screens never load fonts from another server.
 
 == Changelog ==
+
+= 1.1.1 =
+* Security: a restore refuses a cloud file that was changed after this site made it, and an unencrypted file in place of an encrypted one.
+* Security: backups no longer contain your cloud storage sign-ins, and the backup folder gets a new secret name once.
+* Security: files you add by hand are checked strictly and marked "Added by hand". On a multisite network only network admins can use Lifeboat.
+* Fixed: restoring on MySQL now keeps foreign keys, generated columns, rows with number 0 and emoji, and works when the new site uses another table prefix.
+* Fixed: a backup or restore that the server cuts off in the middle continues without repeated rows, repeated files or leftover tables.
+* Fixed: the restored database, plugins and themes are switched on in one go, so the site never runs half old and half new.
+* Fixed: uploads and downloads continue after an expired sign-in, a lost answer or a deleted cloud folder (Google Drive, OneDrive, Dropbox, Box, MEGA).
+* Fixed: a job the server stops five times in a row now ends with a clear message and an email, instead of blocking later backups.
+* Improved: "Protected" now means a recent full backup exists and the schedule runs. Items that had to be left out are counted and shown.
+* Improved: a backup stopped while uploading keeps the finished copy on this server. A failed cloud delete stays in the list to try again.
+* Improved: buttons, dialogs and progress work better with keyboards and screen readers.
 
 = 1.1.0 =
 * New: each backup is one file. Download it, keep it anywhere and restore from it. Earlier backups in several files still restore, and their Download button now gives you one file too.

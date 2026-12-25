@@ -192,7 +192,7 @@ class Lifeboat_Box extends Lifeboat_OAuth_Destination {
 			)
 		);
 		if ( 202 === $r['code'] ) {
-			return false; // Box is still assembling the parts; try again shortly.
+			throw new Lifeboat_Remote_Exception( __( 'Box is still putting the file together.', 'lifeboat-backup' ), true ); // Ask again after a pause.
 		}
 		if ( 201 === $r['code'] && isset( $r['json']['entries'][0]['id'] ) ) {
 			$s['remote_id'] = $r['json']['entries'][0]['id'];

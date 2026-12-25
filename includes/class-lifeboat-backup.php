@@ -16,15 +16,18 @@ class Lifeboat_Backup {
 	public static function create_job( $trigger, $mode, ?array $components = null, ?array $destinations = null ) {
 		$components   = array_values( array_intersect( Lifeboat_Settings::COMPONENTS, null === $components ? (array) Lifeboat_Settings::get( 'components' ) : $components ) );
 		$destinations = null === $destinations ? (array) Lifeboat_Settings::get( 'destinations' ) : $destinations;
-		$destinations = array_values(
-			array_filter(
-				$destinations,
-				function ( $d ) {
-					$dest = Lifeboat_Destination::get( $d );
-					return $dest && $dest->is_connected();
-				}
-			)
-		);
+		$ready        = array();
+		$lost         = array();
+		foreach ( $destinations as $d ) {
+			$dest = Lifeboat_Destination::get( $d );
+			if ( $dest && $dest->is_connected() ) {
+				$ready[] = $d;
+			} elseif ( $dest ) {
+				/* translators: %s: cloud storage name */
+				$lost[ $d ] = sprintf( __( '%s is no longer connected, so nothing was sent there. Open Lifeboat → Cloud storage and connect it again.', 'lifeboat-backup' ), $dest->label() );
+			}
+		}
+		$destinations = $ready;
 		$vault = Lifeboat_Vault::params();
 		if ( $vault ) {
 			$key          = Lifeboat_Vault::site_key();
@@ -48,7 +51,9 @@ class Lifeboat_Backup {
 			'scan'         => null,
 			'upload'       => array( 'qi' => 0, 'session' => null, 'retries' => 0 ),
 			'remote'       => array(),
-			'warnings'     => array(),
+			'warnings'     => array_values( $lost ),
+			'failed_dest'  => $lost,
+			'missed'       => 0,
 			'vault'        => $vault,
 		);
 	}
@@ -109,7 +114,26 @@ class Lifeboat_Backup {
 		if ( false !== $free && $free < 104857600 ) {
 			throw new RuntimeException( sprintf( __( 'Only %s of disk space left. Free up space or turn off local copies.', 'lifeboat-backup' ), Lifeboat_Util::bytes( $free ) ) );
 		}
+		// The last backup of the same parts shows how much room this one needs.
+		foreach ( Lifeboat_History::all() as $e ) {
+			if ( empty( $e['imported'] ) && array_values( $e['components'] ) === $job['components'] ) {
+				if ( false !== $free && $free < $e['size'] * 1.05 ) {
+					throw new RuntimeException( sprintf( /* translators: 1: free space, 2: size of the last backup */ __( 'Only %1$s of disk space left, and the last backup of the same parts took %2$s. Free up space, or keep fewer copies on this server.', 'lifeboat-backup' ), Lifeboat_Util::bytes( $free ), Lifeboat_Util::bytes( $e['size'] ) ) );
+				}
+				break;
+			}
+		}
 		$job['step'] = in_array( 'db', $job['components'], true ) ? 'db' : 'files';
+	}
+
+	/** Something could not be put in the backup: say so, instead of calling it complete. */
+	private static function miss( array &$job, $message, $counts = true ) {
+		if ( $counts ) {
+			$job['missed'] = ( isset( $job['missed'] ) ? (int) $job['missed'] : 0 ) + 1;
+		}
+		if ( count( $job['warnings'] ) < 50 ) {
+			$job['warnings'][] = $message;
+		}
 	}
 
 	/* ============================================================ database */
@@ -120,6 +144,10 @@ class Lifeboat_Backup {
 				'component' => 'db',
 				'file'      => 'database.sql.gz',
 			);
+		}
+		if ( ! empty( $job['attempts'] ) && $job['attempts'] > 1 ) {
+			// The last try was cut off, perhaps by very large rows: read fewer at a time.
+			$job['db']['limit'] = max( 5, intdiv( isset( $job['db']['limit'] ) ? (int) $job['db']['limit'] : Lifeboat_DB::BATCH, 4 ) );
 		}
 		$part =& $job['parts']['database.sql.gz'];
 		$ws   = self::writer_state( $job, $part );
@@ -135,6 +163,13 @@ class Lifeboat_Backup {
 		$job['message'] = sprintf( __( 'Database: table %1$d of %2$d (%3$s rows)', 'lifeboat-backup' ), min( $t, $job['db']['ti'] + 1 ), $t, number_format_i18n( $job['db']['rows'] ) );
 		$job['percent'] = 2 + (int) ( 13 * ( $t ? $job['db']['ti'] / $t : 1 ) );
 		if ( $done ) {
+			foreach ( isset( $job['db']['skipped'] ) ? $job['db']['skipped'] : array() as $name ) {
+				/* translators: %s: table name */
+				self::miss( $job, sprintf( __( 'Table %s could not be read and is not in this backup.', 'lifeboat-backup' ), $name ) );
+			}
+			if ( Lifeboat_DB::triggers() ) {
+				self::miss( $job, __( 'This database uses triggers, which are not part of backups.', 'lifeboat-backup' ), false );
+			}
 			$job['step'] = 'files';
 		}
 	}
@@ -145,6 +180,7 @@ class Lifeboat_Backup {
 		if ( ! empty( $part['members'] ) ) {
 			$ws['members'] = $part['members'];
 			$ws['raw']     = $part['raw'];
+			$ws['size']    = $part['size'];
 		}
 		return $ws;
 	}
@@ -212,9 +248,11 @@ class Lifeboat_Backup {
 			$job['message'] = sprintf( __( 'Archiving %1$s: %2$s of %3$s files', 'lifeboat-backup' ), self::label( $comp ), number_format_i18n( $sc['done_files'] ), number_format_i18n( $sc['count'] ) );
 			return;
 		}
-		@unlink( self::dir( $job ) . '/' . $sc['list'] ); // phpcs:ignore
+		$list        = self::dir( $job ) . '/' . $sc['list'];
 		$job['scan'] = null;
 		$job['ci']++;
+		Lifeboat_Runner::checkpoint( $job ); // First: a job that still points at this list could not go on without it.
+		@unlink( $list ); // phpcs:ignore
 	}
 
 	public static function label( $comp ) {
@@ -234,7 +272,7 @@ class Lifeboat_Backup {
 		static $cache = array();
 		if ( ! isset( $cache[ $comp ] ) ) {
 			$roots = self::roots();
-			$skip  = array( wp_normalize_path( Lifeboat_Util::backup_dir() ) );
+			$skip  = array( wp_normalize_path( Lifeboat_Util::backup_dir() ), $roots['others'] . '/bastion-waf/quarantine' ); // Malware Bastion Security locked away stays out.
 			if ( 'others' === $comp ) {
 				$skip = array_merge( $skip, array( $roots['plugins'], $roots['themes'], $roots['uploads'] ) );
 			}
@@ -280,14 +318,19 @@ class Lifeboat_Backup {
 
 	private static function scan( array &$job, $root, $deadline ) {
 		$sc   =& $job['scan'];
-		$list = fopen( self::dir( $job ) . '/' . $sc['list'], 'ab' );
+		$list = fopen( self::dir( $job ) . '/' . $sc['list'], 'c+b' );
+		$at   = isset( $sc['listed'] ) ? (int) $sc['listed'] : 0;
+		// Lines after this point are from a slice that was cut off, and are about to be written again.
+		if ( ! $list || ! ftruncate( $list, $at ) || 0 !== fseek( $list, $at ) ) {
+			throw new RuntimeException( __( 'Could not write the list of files. Check free disk space and the permissions of the backup folder.', 'lifeboat-backup' ) );
+		}
 		$max  = (int) Lifeboat_Settings::get( 'max_file_mb' ) * 1048576;
 		while ( $sc['stack'] && microtime( true ) < $deadline ) {
 			$rel_dir = array_pop( $sc['stack'] );
 			$abs_dir = '' === $rel_dir ? $root : $root . '/' . $rel_dir;
 			$items   = @scandir( $abs_dir ); // phpcs:ignore
 			if ( false === $items ) {
-				$job['warnings'][] = sprintf( __( 'Could not read folder %s', 'lifeboat-backup' ), $abs_dir );
+				self::miss( $job, sprintf( __( 'Could not read folder %s', 'lifeboat-backup' ), $abs_dir ) );
 				continue;
 			}
 			foreach ( $items as $item ) {
@@ -296,11 +339,13 @@ class Lifeboat_Backup {
 				}
 				$abs = $abs_dir . '/' . $item;
 				$rel = '' === $rel_dir ? $item : $rel_dir . '/' . $item;
-				if ( is_link( $abs ) ) {
-					continue;
-				}
 				$is_dir = is_dir( $abs );
 				if ( self::excluded( $sc['comp'], $abs, $is_dir ) ) {
+					continue;
+				}
+				if ( is_link( $abs ) ) {
+					/* translators: %s: path */
+					self::miss( $job, sprintf( __( '%s is a link to somewhere else and is not in this backup.', 'lifeboat-backup' ), $rel ) );
 					continue;
 				}
 				if ( $is_dir ) {
@@ -308,23 +353,27 @@ class Lifeboat_Backup {
 					continue;
 				}
 				$size = @filesize( $abs ); // phpcs:ignore
-				if ( false === $size || ! is_readable( $abs ) ) {
-					$job['warnings'][] = sprintf( __( 'Skipped unreadable file %s', 'lifeboat-backup' ), $rel );
+				if ( false === $size || ! is_readable( $abs ) || false !== strpos( $rel, "\n" ) ) {
+					self::miss( $job, sprintf( __( 'Skipped unreadable file %s', 'lifeboat-backup' ), $rel ) );
 					continue;
 				}
 				if ( $max && $size > $max ) {
-					$job['warnings'][] = sprintf( __( 'Skipped %1$s (%2$s, over the size limit)', 'lifeboat-backup' ), $rel, Lifeboat_Util::bytes( $size ) );
+					self::miss( $job, sprintf( __( 'Skipped %1$s (%2$s, over the size limit)', 'lifeboat-backup' ), $rel, Lifeboat_Util::bytes( $size ) ), false ); // The owner's own setting.
 					continue;
 				}
 				if ( $size > 8589934591 ) {
-					$job['warnings'][] = sprintf( __( 'Skipped %s (larger than 8 GB)', 'lifeboat-backup' ), $rel );
+					self::miss( $job, sprintf( __( 'Skipped %s (larger than 8 GB)', 'lifeboat-backup' ), $rel ) );
 					continue;
 				}
-				fwrite( $list, $rel . "\t" . $size . "\n" );
+				$line = $rel . "\t" . $size . "\n";
+				if ( fwrite( $list, $line ) !== strlen( $line ) ) {
+					throw new RuntimeException( __( 'Could not write the list of files. Check free disk space and the permissions of the backup folder.', 'lifeboat-backup' ) );
+				}
 				$sc['count']++;
 				$sc['bytes'] += $size;
 			}
 		}
+		$sc['listed'] = ftell( $list );
 		fclose( $list );
 		if ( ! $sc['stack'] ) {
 			$sc['phase'] = $sc['count'] ? 'archive' : 'done';
@@ -350,7 +399,10 @@ class Lifeboat_Backup {
 		$ws   = self::writer_state( $job, $job['parts'][ $name ] );
 		$path = $ws['file'];
 		$w    = new Lifeboat_Archive_Writer( $ws, self::level( $job ) );
-		$list         = fopen( $dir . '/' . $sc['list'], 'rb' );
+		$list = fopen( $dir . '/' . $sc['list'], 'rb' );
+		if ( ! $list ) {
+			throw new RuntimeException( __( 'The backup folder was emptied while a backup was running.', 'lifeboat-backup' ) );
+		}
 		fseek( $list, $sc['pos'] );
 		$rotate = false;
 
@@ -364,7 +416,7 @@ class Lifeboat_Backup {
 						break;
 					}
 					$sc['pos'] = ftell( $list );
-					list( $rel, $size ) = explode( "\t", rtrim( $line, "\n" ) );
+					$rel       = substr( $line, 0, (int) strrpos( $line, "\t" ) );
 					$abs = $root . '/' . $rel;
 					if ( ! is_file( $abs ) ) {
 						$sc['done_files']++;
@@ -386,6 +438,11 @@ class Lifeboat_Backup {
 						$data = $fh ? (string) fread( $fh, $want ) : '';
 						if ( strlen( $data ) < $want && ( ! $fh || feof( $fh ) ) ) {
 							$data .= str_repeat( "\0", $want - strlen( $data ) ); // File shrank while reading.
+							if ( empty( $cur['short'] ) ) {
+								$cur['short'] = true;
+								/* translators: %s: path */
+								self::miss( $job, sprintf( __( '%s changed or disappeared while it was being read; its copy in this backup is not usable.', 'lifeboat-backup' ), $cur['rel'] ) );
+							}
 						}
 						$w->write( $data );
 						$cur['done'] += strlen( $data );
@@ -472,8 +529,9 @@ class Lifeboat_Backup {
 				}
 			}
 			$job['parts'] = $parts;
-			@unlink( $src ); // phpcs:ignore
 			unset( $job['enc_state'] );
+			Lifeboat_Runner::checkpoint( $job ); // Before the original goes: a cut-off must not lose track of the copy.
+			@unlink( $src ); // phpcs:ignore
 			if ( $n + 1 >= $total ) {
 				$job['step'] = 'manifest';
 				return;
@@ -560,7 +618,7 @@ class Lifeboat_Backup {
 			$deadline,
 			'easy' === $job['mode'],
 			function () use ( &$job ) {
-				Lifeboat_Runner::save( $job );
+				Lifeboat_Runner::checkpoint( $job );
 			}
 		);
 		$total = 0;
@@ -584,6 +642,8 @@ class Lifeboat_Backup {
 		$entry                  = Lifeboat_History::entry_from_manifest( $manifest );
 		$entry['status']        = 'uploading';
 		$entry['manifest_size'] = filesize( self::dir( $job ) . '/manifest.json' );
+		// Kept on this site only. A restore refuses a cloud copy that doesn't match it.
+		$entry['manifest_sha256'] = hash_file( 'sha256', self::dir( $job ) . '/manifest.json' );
 		Lifeboat_History::put( $entry );
 
 		// Upload queue: the single file, or every part and then the manifest (its presence marks a complete remote backup).
@@ -625,6 +685,12 @@ class Lifeboat_Backup {
 					$before = isset( $u['session']['offset'] ) ? (int) $u['session']['offset'] : 0;
 					$done   = $dest->upload_chunk( $u['session'], $local, $size );
 					$after  = isset( $u['session']['offset'] ) ? (int) $u['session']['offset'] : $size;
+					if ( $after > $before ) {
+						$u['retries'] = 0; // It is moving: only failures in a row count.
+						if ( isset( $job['attempts'] ) ) {
+							$job['attempts'] = 1;
+						}
+					}
 					Lifeboat_Runner::throttle( max( 0, $after - $before ), 'easy' === $job['mode'] );
 					if ( $size ) {
 						$job['message'] = sprintf( __( 'Uploading %1$s to %2$s… %3$d%%', 'lifeboat-backup' ), $file, $dest->label(), (int) ( 100 * min( $after, $size ) / $size ) );
@@ -634,15 +700,18 @@ class Lifeboat_Backup {
 					$job['remote'][ $dest_id ][ $file ] = $u['session']['remote_id'];
 					$u['session']                       = null;
 					$u['retries']                       = 0;
+					$u['restarts']                      = 0;
 					$u['qi']++;
 					$job['percent'] = 86 + (int) ( 12 * $u['qi'] / max( 1, count( $u['queue'] ) ) );
 				}
 			} catch ( Lifeboat_Remote_Exception $e ) {
 				$u['retries']++;
 				if ( $e->restart ) {
-					$u['session'] = null;
+					$u['session']  = null;
+					$u['restarts'] = isset( $u['restarts'] ) ? $u['restarts'] + 1 : 1; // Counted apart: progress doesn't clear it.
+					$dest->forget_folder(); // Perhaps it was deleted in the cloud: look it up again.
 				}
-				if ( $u['retries'] > 6 || ( ! $e->retry && ! $e->restart ) ) {
+				if ( $u['retries'] > 6 || ( isset( $u['restarts'] ) && $u['restarts'] > 4 ) || ( ! $e->retry && ! $e->restart ) ) {
 					// Give up on this destination for this backup; keep going with the others.
 					$job['warnings'][] = $e->getMessage();
 					$job['failed_dest'][ $dest_id ] = $e->getMessage();
@@ -650,8 +719,9 @@ class Lifeboat_Backup {
 					while ( $u['qi'] < count( $u['queue'] ) && $u['queue'][ $u['qi'] ][0] === $dest_id ) {
 						$u['qi']++;
 					}
-					$u['session'] = null;
-					$u['retries'] = 0;
+					$u['session']  = null;
+					$u['retries']  = 0;
+					$u['restarts'] = 0;
 				} else {
 					$job['retry_at'] = time() + min( 600, 20 * (int) pow( 2, $u['retries'] - 1 ) );
 					$job['message']  = sprintf( __( '%s — retrying shortly', 'lifeboat-backup' ), $e->getMessage() );
@@ -679,7 +749,7 @@ class Lifeboat_Backup {
 		$local      = array_filter(
 			$history,
 			function ( $e ) use ( $kind ) {
-				return ! empty( $e['local'] ) && $kind === $e['kind'] && 'done' === $e['status'];
+				return ! empty( $e['local'] ) && empty( $e['imported'] ) && $kind === $e['kind'] && 'done' === $e['status']; // Files the owner added are theirs to delete.
 			}
 		);
 		$uploaded_ok = ! empty( $job['remote'] );
@@ -712,14 +782,10 @@ class Lifeboat_Backup {
 				if ( $n <= $keep_remote ) {
 					continue;
 				}
-				foreach ( $e['remote'][ $dest_id ] as $file => $rid ) {
-					try {
-						$dest->delete( $rid );
-					} catch ( Exception $ex ) {
-						$job['warnings'][] = $ex->getMessage();
-					}
+				$e['remote'][ $dest_id ] = self::delete_remote( $dest, (array) $e['remote'][ $dest_id ], $job['warnings'] );
+				if ( ! $e['remote'][ $dest_id ] ) {
+					unset( $e['remote'][ $dest_id ] );
 				}
-				unset( $e['remote'][ $dest_id ] );
 				if ( empty( $e['remote'] ) && empty( $e['local'] ) ) {
 					Lifeboat_History::remove( $id );
 				} else {
@@ -728,6 +794,37 @@ class Lifeboat_Backup {
 			}
 		}
 		$job['step'] = 'done';
+	}
+
+	/**
+	 * Delete files from a cloud storage.
+	 *
+	 * @return array The files that could not be deleted (they stay listed, to be tried again).
+	 */
+	public static function delete_remote( Lifeboat_Destination $dest, array $files, array &$errors ) {
+		foreach ( $files as $file => $rid ) {
+			try {
+				$dest->delete( $rid );
+				unset( $files[ $file ] );
+			} catch ( Exception $ex ) {
+				$errors[] = $ex->getMessage();
+			}
+		}
+		return $files;
+	}
+
+	/** The backup itself is finished; only sending it to the cloud or tidying up remains. */
+	public static function is_complete( array $job ) {
+		return in_array( $job['step'], array( 'upload', 'retention', 'done' ), true );
+	}
+
+	/** Remember how a backup went: the last one, and the last one of its kind. */
+	public static function record( array $job, array $values ) {
+		$values += array( 'time' => time(), 'id' => $job['id'], 'trigger' => $job['trigger'], 'kind' => Lifeboat_History::kind( $job['components'] ) );
+		update_option( 'lifeboat_last_backup', $values, false );
+		$kinds                    = (array) get_option( 'lifeboat_last_by_kind', array() );
+		$kinds[ $values['kind'] ] = $values;
+		update_option( 'lifeboat_last_by_kind', $kinds, false );
 	}
 
 	private static function finish( array &$job ) {
@@ -756,33 +853,53 @@ class Lifeboat_Backup {
 			human_time_diff( $job['started'], $job['finished'] ),
 			$where ? implode( ', ', $where ) : '—'
 		);
+		$missed = isset( $job['missed'] ) ? (int) $job['missed'] : 0;
+		if ( $missed ) {
+			/* translators: %s: number of items */
+			$job['message'] .= ' ' . sprintf( _n( '%s item could not be included.', '%s items could not be included.', $missed, 'lifeboat-backup' ), number_format_i18n( $missed ) );
+		}
 		$failed = array_keys( isset( $job['failed_dest'] ) ? (array) $job['failed_dest'] : array() );
 		$entry  = Lifeboat_History::get( $job['id'] );
 		if ( $entry ) {
 			$entry['failed']   = $failed;
+			$entry['missed']   = $missed;
 			$entry['duration'] = $job['finished'] - $job['started'];
 			Lifeboat_History::put( $entry );
 		}
-		update_option(
-			'lifeboat_last_backup',
+		self::record(
+			$job,
 			array(
-				'time'    => time(),
-				'id'      => $job['id'],
 				'status'  => $failed ? 'partial' : 'ok',
 				'size'    => $size,
 				'where'   => $where,
-				'trigger' => $job['trigger'],
+				'missed'  => $missed,
 				'message' => $job['message'],
-			),
-			false
+			)
 		);
 		Lifeboat_Plugin::notify( $job );
 	}
 
 	/** Remove the partial files of a failed or cancelled backup. */
 	public static function cleanup( array $job ) {
-		Lifeboat_Util::rrmdir( self::dir( $job ) );
 		$e = Lifeboat_History::get( $job['id'] );
+		if ( $e && self::is_complete( $job ) && Lifeboat_History::has_local( $job['id'] ) ) {
+			// Stopped while it was being sent: the copy here is whole. Keep it, and what already arrived.
+			$e['status'] = 'done';
+			$e['remote'] = array();
+			foreach ( (array) $job['remote'] as $d => $files ) {
+				$whole = empty( $job['bundle'] ) ? isset( $files['manifest.json'] ) : isset( $files[ $job['bundle'] ] );
+				$dest  = Lifeboat_Destination::get( $d );
+				$left  = $whole || ! $dest ? $files : self::delete_remote( $dest, $files, $job['warnings'] );
+				if ( $left ) {
+					$e['remote'][ $d ] = $left;
+				}
+			}
+			$e['failed'] = array_values( array_diff( array_merge( $job['destinations'], array_keys( isset( $job['failed_dest'] ) ? (array) $job['failed_dest'] : array() ) ), array_keys( $e['remote'] ) ) );
+			$e['missed'] = isset( $job['missed'] ) ? (int) $job['missed'] : 0;
+			Lifeboat_History::put( $e );
+			return;
+		}
+		Lifeboat_Util::rrmdir( self::dir( $job ) );
 		if ( $e && empty( $e['remote'] ) ) {
 			Lifeboat_History::remove( $job['id'] );
 		}

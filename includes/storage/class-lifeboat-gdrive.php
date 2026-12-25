@@ -81,6 +81,11 @@ class Lifeboat_GDrive extends Lifeboat_OAuth_Destination {
 
 	private function folder() {
 		$id = $this->get_value( 'folder_id' );
+		if ( $id ) {
+			// Google accepts uploads into a deleted folder, and then deletes them with it.
+			$r  = $this->api( 'GET', self::API . '/files/' . rawurlencode( $id ) . '?fields=trashed', null, array(), array( 200, 404 ) );
+			$id = 200 === $r['code'] && empty( $r['json']['trashed'] ) ? $id : '';
+		}
 		if ( ! $id ) {
 			$top = $this->find_or_create_folder( $this->folder_name(), 'root' );
 			$id  = $this->find_or_create_folder( $this->site_folder(), $top );

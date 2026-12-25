@@ -9,6 +9,8 @@ defined( 'ABSPATH' ) || exit;
 
 class Lifeboat_Util {
 
+	const GUARD = "<?php exit; ?>\n";
+
 	/**
 	 * Backup folder. The random suffix keeps archives unguessable on servers that ignore .htaccess (Nginx).
 	 */
@@ -25,6 +27,18 @@ class Lifeboat_Util {
 		}
 		self::protect_dir( $dir );
 		return $dir;
+	}
+
+	/**
+	 * Give the backup folder a new secret name. Database backups made before 1.1.1 contain the old one,
+	 * and on servers that ignore .htaccess the name is all that protects the folder.
+	 */
+	public static function rename_dir() {
+		$old = self::backup_dir();
+		$key = wp_generate_password( 12, false );
+		if ( @rename( $old, WP_CONTENT_DIR . '/lifeboat-backups-' . $key ) ) { // phpcs:ignore
+			update_option( 'lifeboat_dir_key', $key, false );
+		}
 	}
 
 	public static function protect_dir( $dir ) {
@@ -45,14 +59,17 @@ class Lifeboat_Util {
 		if ( ! is_file( $file ) ) {
 			return null;
 		}
-		$data = json_decode( (string) file_get_contents( $file ), true );
+		$text = (string) file_get_contents( $file );
+		$data = json_decode( 0 === strpos( $text, self::GUARD ) ? substr( $text, strlen( self::GUARD ) ) : $text, true );
 		return is_array( $data ) ? $data : null;
 	}
 
 	/** Atomic JSON write (temp file + rename) so a crash never leaves half a file. */
 	public static function write_json( $file, $data ) {
 		$tmp = $file . '.' . wp_generate_password( 6, false ) . '.tmp';
-		if ( false === file_put_contents( $tmp, wp_json_encode( $data ), LOCK_EX ) ) { // phpcs:ignore
+		$text = ( '.php' === substr( $file, -4 ) ? self::GUARD : '' ) . wp_json_encode( $data, JSON_INVALID_UTF8_SUBSTITUTE );
+		if ( file_put_contents( $tmp, $text, LOCK_EX ) !== strlen( $text ) ) { // phpcs:ignore
+			@unlink( $tmp ); // phpcs:ignore -- a full disk leaves half a file.
 			return false;
 		}
 		return @rename( $tmp, $file ); // phpcs:ignore

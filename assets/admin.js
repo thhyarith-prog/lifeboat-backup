@@ -97,8 +97,7 @@
 		( r.failed || [] ).forEach( function ( f ) {
 			var li = el( 'li', 'is-bad' );
 			li.appendChild( el( 'span', 'lb-tick', '✗' ) );
-			li.appendChild( document.createTextNode( ' ' + f.label + ' — ' + t.notUploaded ) );
-			li.title = f.message;
+			li.appendChild( document.createTextNode( ' ' + f.label + ' — ' + t.notUploaded + ' ' + f.message ) );
 			list.appendChild( li );
 		} );
 		if ( list.children.length ) {
@@ -111,7 +110,7 @@
 			return;
 		}
 		var running = job.status === 'running';
-		var partial = job.status === 'done' && job.result && job.result.failed && job.result.failed.length;
+		var partial = job.status === 'done' && ( job.problems || ( job.result && job.result.failed && job.result.failed.length ) );
 		card.hidden = false;
 		card.dataset.job = job.id;
 		card.dataset.type = job.type;
@@ -124,7 +123,7 @@
 		if ( running ) {
 			title = ( restore ? t.restoring : t.backingUp ) + ' · ' + ( job.mode === 'easy' ? t.modeEasy : t.modeRush );
 		} else if ( job.status === 'done' ) {
-			title = partial ? t.partialTitle : ( restore ? t.restoreDone : t.backupDone );
+			title = partial && ! restore ? t.partialTitle : ( restore ? ( job.problems ? t.restorePartial : t.restoreDone ) : t.backupDone );
 		} else if ( job.status === 'failed' ) {
 			title = restore ? t.restoreFailed : t.backupFailed;
 		} else {
@@ -132,7 +131,10 @@
 		}
 		card.querySelector( '.lb-job__icon' ).textContent = running ? '' : ( job.status === 'done' ? ( partial ? '!' : '✓' ) : '✗' );
 		card.querySelector( '.lb-job__icon' ).hidden = running;
-		card.querySelector( '.lb-job__title' ).textContent = title;
+		var head = card.querySelector( '.lb-job__title' );
+		if ( head.textContent !== title ) {
+			head.textContent = title; // Announced to screen readers, so only when it changes.
+		}
 		card.querySelector( '.lb-progress' ).hidden = ! running;
 		card.querySelector( '.lb-progress span' ).style.width = ( job.percent || 0 ) + '%';
 		card.querySelector( '.lb-job__msg' ).textContent = running || job.status !== 'done' || restore ? job.message || '' : '';
@@ -146,8 +148,30 @@
 			ul.appendChild( el( 'li', '', w ) );
 		} );
 		if ( form ) {
-			form.querySelector( 'button[type="submit"]' ).disabled = running;
+			// Not "disabled": that would throw the keyboard focus away.
+			form.querySelector( 'button[type="submit"]' ).setAttribute( 'aria-disabled', running ? 'true' : 'false' );
 		}
+	}
+
+	/** Show the new list, unless someone is in the middle of a restore form or an upload. */
+	function refresh() {
+		var open = document.getElementById( 'lb-restore' );
+		var up = document.getElementById( 'lb-import-btn' );
+		if ( ! ( open && open.open ) && ! ( up && up.getAttribute( 'aria-disabled' ) === 'true' ) ) {
+			window.location.reload();
+			return;
+		}
+		if ( document.querySelector( '.lb-refresh' ) ) {
+			return;
+		}
+		var p = el( 'p', 'lb-warn lb-refresh', t.refresh + ' ' );
+		var b = el( 'button', 'button button-small', t.reload );
+		b.type = 'button';
+		b.addEventListener( 'click', function () {
+			window.location.reload();
+		} );
+		p.appendChild( b );
+		card.appendChild( p );
 	}
 
 	var pollFails = 0;
@@ -161,9 +185,7 @@
 					timer = setTimeout( poll, 2000 );
 				} else if ( job ) {
 					// Reload so the backups list updates; the result card is shown again after the reload.
-					setTimeout( function () {
-						window.location.reload();
-					}, 2500 );
+					setTimeout( refresh, 2500 );
 				}
 			} )
 			.catch( function () {
@@ -220,7 +242,10 @@
 		form.addEventListener( 'submit', function ( e ) {
 			e.preventDefault();
 			var btn = form.querySelector( 'button[type="submit"]' );
-			btn.disabled = true;
+			if ( btn.getAttribute( 'aria-disabled' ) === 'true' ) {
+				return;
+			}
+			btn.setAttribute( 'aria-disabled', 'true' );
 			post( 'lifeboat_backup_now', {
 				components: values( form, 'components[]' ),
 				destinations: values( form, 'destinations[]' ),
@@ -231,7 +256,7 @@
 					poll();
 				} )
 				.catch( function ( err ) {
-					btn.disabled = false;
+					btn.setAttribute( 'aria-disabled', 'false' );
 					window.alert( err.message );
 				} );
 		} );
@@ -253,7 +278,7 @@
 	/* --------------------------------------------------------- backups list */
 
 	var dialog = document.getElementById( 'lb-restore' );
-	var labels = { db: 'Database', plugins: 'Plugins', themes: 'Themes', uploads: 'Uploads', others: 'Other content', core: 'WordPress core' };
+	var labels = t.labels || {};
 
 	document.addEventListener( 'click', function ( e ) {
 		var btn = e.target.closest( '[data-act]' );
@@ -263,16 +288,20 @@
 		var row = btn.closest( 'tr' );
 		var id = row.getAttribute( 'data-backup' );
 		if ( btn.getAttribute( 'data-act' ) === 'delete' ) {
-			if ( ! window.confirm( t.confirmDelete ) ) {
+			if ( btn.getAttribute( 'aria-disabled' ) === 'true' || ! window.confirm( t.confirmDelete.replace( '%s', row.querySelector( 'strong' ).textContent ) ) ) {
 				return;
 			}
-			btn.disabled = true;
+			btn.setAttribute( 'aria-disabled', 'true' );
 			post( 'lifeboat_delete', { backup: id } )
-				.then( function () {
+				.then( function ( r ) {
 					row.remove();
+					document.getElementById( 'lb-list-t' ).focus();
+					if ( r && r.note ) {
+						window.alert( r.message );
+					}
 				} )
 				.catch( function ( err ) {
-					btn.disabled = false;
+					btn.setAttribute( 'aria-disabled', 'false' );
 					window.alert( err.message );
 				} );
 			return;
@@ -307,6 +336,7 @@
 		pw.hidden = row.getAttribute( 'data-locked' ) !== '1';
 		pw.querySelector( 'input' ).value = '';
 		dialog.dataset.backup = id;
+		dialog.querySelector( '.lb-restore-trust' ).hidden = row.getAttribute( 'data-imported' ) !== '1';
 		dialog.showModal();
 	} );
 
@@ -378,10 +408,17 @@
 	if ( pick && pickBtn ) {
 		var state = document.querySelector( '.lb-import__state' );
 		var bar = state.querySelector( '.lb-progress' );
+		var said = -1;
 		var say = function ( text, pct, bad ) {
 			state.hidden = false;
 			state.classList.toggle( 'is-error', !! bad );
-			state.querySelector( 'p' ).textContent = text;
+			// Screen readers hear the start, each quarter and the end, not every piece.
+			var part = Math.floor( pct / 25 );
+			state.querySelector( '.lb-import__text' ).textContent = text;
+			if ( bad || part !== said || text === t.checkingFile ) {
+				said = part;
+				state.querySelector( '[role="status"]' ).textContent = text;
+			}
 			bar.hidden = !! bad;
 			bar.setAttribute( 'aria-valuenow', pct );
 			bar.querySelector( 'span' ).style.width = pct + '%';
@@ -405,7 +442,7 @@
 			var tries = 0;
 			var finish = function ( text ) {
 				window.removeEventListener( 'beforeunload', leave );
-				pickBtn.disabled = false;
+				pickBtn.setAttribute( 'aria-disabled', 'false' );
 				pick.value = '';
 				say( text, 0, true );
 			};
@@ -433,19 +470,22 @@
 							finish( err.fromServer ? err.message : t.uploadStopped );
 							return;
 						}
+						size = Math.max( 131072, Math.floor( size / 2 ) ); // Many servers refuse requests over 1 MB.
 						setTimeout( function () {
 							step( -1 );
-						}, 2000 * tries );
+						}, 1000 * tries );
 					}
 				);
 			};
 			window.addEventListener( 'beforeunload', leave );
-			pickBtn.disabled = true;
+			pickBtn.setAttribute( 'aria-disabled', 'true' );
 			say( t.uploadingFile.replace( '%1$s', f.name ).replace( '%2$d', 0 ).replace( '%%', '%' ), 0 );
 			step( -1 );
 		};
 		pickBtn.addEventListener( 'click', function () {
-			pick.click();
+			if ( pickBtn.getAttribute( 'aria-disabled' ) !== 'true' ) {
+				pick.click();
+			}
 		} );
 		pick.addEventListener( 'change', function () {
 			var f = pick.files[ 0 ];
@@ -486,8 +526,21 @@
 		var c = e.target.closest( '[data-copy]' );
 		if ( c ) {
 			var input = document.getElementById( c.getAttribute( 'data-copy' ) );
-			navigator.clipboard.writeText( input.value );
-			c.textContent = '✓';
+			var told = function ( text ) {
+				c.textContent = text;
+				c.setAttribute( 'aria-live', 'polite' );
+			};
+			input.focus();
+			input.select();
+			if ( navigator.clipboard ) {
+				navigator.clipboard.writeText( input.value ).then( function () {
+					told( '✓ ' + t.copied );
+				}, function () {
+					told( t.copyByHand );
+				} );
+			} else {
+				told( document.execCommand( 'copy' ) ? '✓ ' + t.copied : t.copyByHand ); // Sites without https.
+			}
 		}
 	} );
 

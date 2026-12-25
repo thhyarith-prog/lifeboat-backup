@@ -12,6 +12,9 @@ defined( 'ABSPATH' ) || exit;
 
 class Lifeboat_Restore {
 
+	/** Parts that hold running code: replaced in one go at the end. */
+	const STAGED = array( 'plugins', 'themes', 'core' );
+
 	/**
 	 * @param string $key Decryption key for an encrypted backup (raw, 32 bytes) or ''.
 	 */
@@ -32,7 +35,7 @@ class Lifeboat_Restore {
 			'queue'      => array(),
 			'dl'         => array( 'i' => 0, 'session' => null, 'retries' => 0 ),
 			'db'         => array( 'mi' => 0, 'tables' => array() ),
-			'files'      => array( 'pi' => 0, 'mi' => 0, 'tar' => array(), 'count' => 0 ),
+			'files'      => array( 'pi' => 0, 'mi' => 0, 'tar' => array(), 'count' => 0, 'failed' => 0 ),
 			'warnings'   => array(),
 			'vault'      => '' !== (string) $key ? Lifeboat_Crypto::encrypt( $key ) : '',
 		);
@@ -95,23 +98,33 @@ class Lifeboat_Restore {
 					self::db( $job, $deadline );
 					break;
 				case 'swap':
-					$job['message'] = __( 'Switching to the restored database…', 'lifeboat-backup' );
-					Lifeboat_DB::swap_in( $job['db']['tables'], $job['keep_url'], isset( $job['db']['creates'] ) ? $job['db']['creates'] : array() );
-					$job['db']['tables']  = array();
-					$job['db']['creates'] = array();
-					$job['step']          = 'files';
+					$job['message']        = __( 'Switching to the restored database…', 'lifeboat-backup' );
+					$job['db']['swapping'] = true; // Saved first: if this is cut off, the next request knows how far it got.
+					Lifeboat_Runner::save( $job );
+					foreach ( Lifeboat_DB::swap_in( $job['db'], $job['keep_url'] ) as $problem ) {
+						$job['warnings'][] = $problem;
+					}
+					$job['db']   = array( 'mi' => $job['db']['mi'], 'tables' => array(), 'statements' => isset( $job['db']['statements'] ) ? $job['db']['statements'] : 0 );
+					$job['step'] = 'files';
+					Lifeboat_Runner::checkpoint( $job );
 					break;
 				case 'files':
 					self::files( $job, $deadline );
+					break;
+				case 'place':
+					self::place( $job );
 					break;
 				case 'done':
 					$job['status']   = 'done';
 					$job['percent']  = 100;
 					$job['finished'] = time();
-					$job['message']  = sprintf( __( 'Restore complete in %s.', 'lifeboat-backup' ), human_time_diff( $job['started'], $job['finished'] ) );
-					if ( ! empty( $job['db']['errors'] ) ) {
-						$job['warnings'][] = sprintf( __( '%d database statements failed.', 'lifeboat-backup' ), $job['db']['errors'] );
-					}
+					$job['problems'] = $job['files']['failed'];
+					$job['message']  = $job['problems']
+						/* translators: %s: number of files */
+						? sprintf( _n( 'The restore finished, but %s file could not be written. Check the folder permissions, then restore again.', 'The restore finished, but %s files could not be written. Check the folder permissions, then restore again.', $job['problems'], 'lifeboat-backup' ), number_format_i18n( $job['problems'] ) )
+						: sprintf( __( 'Restore complete in %s.', 'lifeboat-backup' ), human_time_diff( $job['started'], $job['finished'] ) );
+					Lifeboat_Util::rrmdir( self::staging( $job ) );
+					self::refresh_site();
 					Lifeboat_History::sync_local();
 					Lifeboat_Plugin::notify( $job );
 					break;
@@ -153,10 +166,7 @@ class Lifeboat_Restore {
 			$job['source'] = $src;
 		}
 		$job['queue'] = $queue;
-		$job['step']  = $queue ? 'download' : ( $job['bundle'] ? 'verify' : 'db' );
-		if ( ! $queue && ! $job['bundle'] ) {
-			self::load_manifest( $job );
-		}
+		$job['step']  = $queue ? 'download' : 'verify';
 	}
 
 	private static function pick_source( array $entry ) {
@@ -176,12 +186,7 @@ class Lifeboat_Restore {
 		$dl    =& $job['dl'];
 		while ( microtime( true ) < $deadline ) {
 			if ( $dl['i'] >= count( $job['queue'] ) ) {
-				if ( ! empty( $job['bundle'] ) ) {
-					$job['step'] = 'verify';
-					return;
-				}
-				self::load_manifest( $job );
-				$job['step'] = 'db';
+				$job['step'] = 'verify';
 				return;
 			}
 			$name = $job['queue'][ $dl['i'] ];
@@ -192,8 +197,12 @@ class Lifeboat_Restore {
 			}
 			$job['message'] = sprintf( __( 'Downloading %1$s from %2$s…', 'lifeboat-backup' ), $name, $dest->label() );
 			try {
-				$s    = (array) $dl['session'];
-				$done = $dest->download_chunk( $s, $rid, self::dir( $job ) . '/' . $name, $size );
+				$s      = (array) $dl['session'];
+				$before = isset( $s['offset'] ) ? (int) $s['offset'] : 0;
+				$done   = $dest->download_chunk( $s, $rid, self::dir( $job ) . '/' . $name, $size );
+				if ( isset( $s['offset'] ) && $s['offset'] > $before ) {
+					$dl['retries'] = 0; // It is moving: only failures in a row count.
+				}
 				$dl['session'] = $s;
 				$job['percent'] = 2 + (int) ( 28 * ( $dl['i'] + ( isset( $s['offset'] ) ? $s['offset'] / $size : 0 ) ) / max( 1, count( $job['queue'] ) ) );
 				if ( $done ) {
@@ -216,20 +225,18 @@ class Lifeboat_Restore {
 		}
 	}
 
-	/** Single-file backups: check every archive that will be restored before anything on the site changes. */
+	/** Check every archive that will be restored before anything on the site changes. */
 	private static function verify( array &$job, $deadline ) {
-		$file = self::path( $job, '' );
 		if ( ! isset( $job['verify'] ) ) {
 			self::load_manifest( $job );
-			$job['step']   = 'verify';
 			$job['verify'] = 0;
 		}
 		$names = array_keys( $job['parts'] );
 		while ( $job['verify'] < count( $names ) ) {
 			$name = $names[ $job['verify'] ];
 			$p    = $job['parts'][ $name ];
-			if ( Lifeboat_Bundle::sha1_range( $file, $p['at'], $p['size'] ) !== $p['sha1'] ) {
-				throw new RuntimeException( sprintf( __( '%s in this backup file is damaged, so nothing was restored.', 'lifeboat-backup' ), $name ) );
+			if ( '' !== $p['sha1'] && Lifeboat_Bundle::sha1_range( self::path( $job, $name ), isset( $p['at'] ) ? $p['at'] : 0, $p['size'] ) !== $p['sha1'] ) {
+				throw new RuntimeException( sprintf( __( '%s in this backup is damaged, so nothing was restored.', 'lifeboat-backup' ), $name ) );
 			}
 			$job['verify']++;
 			$job['message'] = sprintf( __( 'Checking the backup file… %1$d of %2$d', 'lifeboat-backup' ), $job['verify'], count( $names ) );
@@ -242,27 +249,39 @@ class Lifeboat_Restore {
 		}
 		$dir = self::dir( $job );
 		if ( ! is_file( $dir . '/manifest.json' ) ) {
-			Lifeboat_Util::write_json( $dir . '/manifest.json', Lifeboat_Bundle::manifest( $file ) ); // A complete copy now lives here.
+			Lifeboat_Util::write_json( $dir . '/manifest.json', Lifeboat_Bundle::manifest( self::path( $job, '' ) ) ); // A complete copy now lives here.
 		}
 		$job['step'] = self::db_part( $job ) ? 'db' : 'files';
 	}
 
 	private static function load_manifest( array &$job ) {
-		$m = empty( $job['bundle'] ) ? Lifeboat_Util::read_json( self::dir( $job ) . '/manifest.json' ) : Lifeboat_Bundle::manifest( self::path( $job, '' ) );
+		$file  = empty( $job['bundle'] ) ? self::dir( $job ) . '/manifest.json' : self::path( $job, '' );
+		$m     = empty( $job['bundle'] ) ? Lifeboat_Util::read_json( $file ) : Lifeboat_Bundle::manifest( $file );
+		$entry = Lifeboat_History::get( $job['backup'] );
 		if ( ! $m || empty( $m['parts'] ) ) {
 			throw new RuntimeException( __( 'The backup manifest is missing or damaged.', 'lifeboat-backup' ) );
 		}
+		// The fingerprint was kept on this site when the backup was made. A file that was swapped in
+		// the cloud meanwhile doesn't have it.
+		if ( $entry && ! empty( $entry['manifest_sha256'] ) && ! hash_equals( $entry['manifest_sha256'], Lifeboat_Bundle::fingerprint( $file, ! empty( $job['bundle'] ) ) ) ) {
+			throw new RuntimeException( __( 'This file is not the backup this site made: it was changed after it was stored. Nothing was restored.', 'lifeboat-backup' ) );
+		}
+		$job['imported']   = $entry && ! empty( $entry['imported'] );
+		$job['db']['from'] = isset( $m['prefix'] ) ? (string) $m['prefix'] : '';
 		$parts = array();
 		foreach ( $m['parts'] as $name => $p ) {
+			if ( $entry && ! empty( $entry['encryption'] ) && empty( $p['enc'] ) ) {
+				throw new RuntimeException( __( 'This backup should be encrypted, but the file is not. It was changed after it was made, so nothing was restored.', 'lifeboat-backup' ) );
+			}
 			if ( in_array( $p['component'], $job['components'], true ) ) {
 				$parts[ $name ] = array(
 					'component' => $p['component'],
 					'members'   => $p['members'],
 					'size'      => $p['size'],
+					'sha1'      => isset( $p['sha1'] ) ? (string) $p['sha1'] : '',
 				);
 				if ( isset( $p['at'] ) && ! empty( $job['bundle'] ) ) {
-					$parts[ $name ]['at']   = (int) $p['at'];
-					$parts[ $name ]['sha1'] = (string) $p['sha1'];
+					$parts[ $name ]['at'] = (int) $p['at'];
 				}
 				if ( ! empty( $p['enc'] ) ) {
 					$parts[ $name ]['enc']        = true;
@@ -279,9 +298,6 @@ class Lifeboat_Restore {
 				return $order[ $a['component'] ] - $order[ $b['component'] ];
 			}
 		);
-		if ( ! self::db_part( $job ) ) {
-			$job['step'] = 'files';
-		}
 	}
 
 	private static function db( array &$job, $deadline ) {
@@ -290,9 +306,18 @@ class Lifeboat_Restore {
 			$job['step'] = 'files';
 			return;
 		}
-		$part = $job['parts'][ $name ];
-		$n    = count( $part['members'] );
+		$part           = $job['parts'][ $name ];
+		$n              = count( $part['members'] );
+		$job['message'] = $job['db']['mi'] ? $job['message'] : __( 'Restoring database…', 'lifeboat-backup' );
+		Lifeboat_DB::begin_restore( $job['db'] );
 		while ( $job['db']['mi'] < $n && microtime( true ) < $deadline ) {
+			if ( ! Lifeboat_DB::begin_member( $job['db'], $job['db']['mi'] ) ) {
+				Lifeboat_DB::drop_temp_tables();
+				$job['db'] = array( 'mi' => 0, 'tables' => array(), 'from' => $job['db']['from'] );
+				Lifeboat_Runner::save( $job );
+				continue;
+			}
+			Lifeboat_Runner::save( $job );
 			self::read_member(
 				$job,
 				$name,
@@ -302,9 +327,11 @@ class Lifeboat_Restore {
 				}
 			);
 			$job['db']['mi']++;
+			Lifeboat_Runner::checkpoint( $job );
 			$job['percent'] = 30 + (int) ( 35 * $job['db']['mi'] / max( 1, $n ) );
 			$job['message'] = sprintf( __( 'Restoring database… %s statements', 'lifeboat-backup' ), number_format_i18n( isset( $job['db']['statements'] ) ? $job['db']['statements'] : 0 ) );
 		}
+		Lifeboat_DB::end_restore();
 		if ( $job['db']['mi'] >= $n ) {
 			if ( empty( $job['db']['tables'] ) ) {
 				throw new RuntimeException( __( 'The database backup contained no tables.', 'lifeboat-backup' ) );
@@ -326,9 +353,10 @@ class Lifeboat_Restore {
 		$roots = Lifeboat_Backup::roots();
 		$self  = wp_normalize_path( untrailingslashit( LIFEBOAT_DIR ) );
 		$bdir  = wp_normalize_path( Lifeboat_Util::backup_dir() );
+		$config = wp_normalize_path( ABSPATH . 'wp-config.php' );
 		while ( microtime( true ) < $deadline ) {
 			if ( $f['pi'] >= count( $names ) ) {
-				$job['step'] = 'done';
+				$job['step'] = 'place';
 				return;
 			}
 			$name = $names[ $f['pi'] ];
@@ -341,23 +369,88 @@ class Lifeboat_Restore {
 				continue;
 			}
 			// Never overwrite Lifeboat itself (it is running) or wp-config.php (database credentials).
-			$filter = function ( $rel ) use ( $root, $self, $bdir ) {
+			// Some disks treat upper and lower case as the same.
+			$foreign = ! empty( $job['imported'] ) && 'uploads' === $part['component'];
+			$filter  = function ( $rel ) use ( $root, $self, $bdir, $config, $foreign, &$job ) {
 				$abs = $root . '/' . $rel;
-				return ! ( 0 === strpos( $abs . '/', $self . '/' ) || 0 === strpos( $abs, $bdir . '/' ) || 'wp-config.php' === $rel );
+				if ( 0 === stripos( $abs . '/', $self . '/' ) || 0 === stripos( $abs . '/', $bdir . '/' ) || 0 === strcasecmp( $abs, $config ) ) {
+					return false;
+				}
+				if ( $foreign && preg_match( '/\.(php\d?|phtml|phar|pht|phps)(\.|$)|(^|\/)\.(htaccess|user\.ini)$/i', $rel ) ) {
+					$job['warnings']['php'] = __( 'Programs and server settings inside the Uploads folder of this imported backup were left out: they do not belong there.', 'lifeboat-backup' );
+					return false;
+				}
+				return true;
 			};
-			$x = new Lifeboat_Tar_Extractor( $f['tar'], $root, $filter );
+			// Code is unpacked next to the site first and moved in at the end, in one go: a site can't
+			// run on half-replaced plugins.
+			$staged = in_array( $part['component'], self::STAGED, true );
+			$x      = new Lifeboat_Tar_Extractor( $f['tar'], $staged ? self::staging( $job ) . '/' . $part['component'] : $root, $filter );
 			self::read_member( $job, $name, $f['mi'], array( $x, 'feed' ) );
 			$x->finish_slice();
 			$f['count'] += $x->files;
+			self::not_written( $job, $x->failed );
 			$f['mi']++;
+			Lifeboat_Runner::checkpoint( $job );
 			$job['percent'] = 65 + (int) ( 34 * ( $f['pi'] + $f['mi'] / max( 1, count( $part['members'] ) ) ) / max( 1, count( $names ) ) );
 			$job['message'] = sprintf( __( 'Restoring files: %1$s (%2$s files so far)', 'lifeboat-backup' ), $name, number_format_i18n( $f['count'] ) );
 		}
 	}
 
+	/** Folder for unpacked code, on the same disk as the site. */
+	private static function staging( array $job ) {
+		return Lifeboat_Util::backup_dir() . '/' . sanitize_file_name( $job['id'] );
+	}
+
+	private static function not_written( array &$job, array $names ) {
+		foreach ( $names as $name ) {
+			if ( ++$job['files']['failed'] <= 10 ) {
+				/* translators: %s: file name */
+				$job['warnings'][] = sprintf( __( 'Could not write %s', 'lifeboat-backup' ), $name );
+			}
+		}
+	}
+
+	/** Move the unpacked plugins, themes and WordPress files into place. Can be repeated: only what is left is moved. */
+	private static function place( array &$job ) {
+		$job['message'] = __( 'Putting plugins and themes in place…', 'lifeboat-backup' );
+		$roots          = Lifeboat_Backup::roots();
+		foreach ( self::STAGED as $comp ) {
+			$from = self::staging( $job ) . '/' . $comp;
+			if ( ! is_dir( $from ) ) {
+				continue;
+			}
+			$it = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $from, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::SELF_FIRST );
+			foreach ( $it as $f ) {
+				$rel = substr( wp_normalize_path( $f->getPathname() ), strlen( wp_normalize_path( $from ) ) + 1 );
+				$to  = $roots[ $comp ] . '/' . $rel;
+				if ( $f->isDir() ) {
+					wp_mkdir_p( $to );
+				} elseif ( is_dir( $to ) || ( ! @rename( $f->getPathname(), $to ) && ! @copy( $f->getPathname(), $to ) ) ) { // phpcs:ignore
+					self::not_written( $job, array( $rel ) );
+				}
+			}
+		}
+		$job['step'] = 'done';
+	}
+
+	/** Everything WordPress and the other Prasat plugins remember about the old files and database. */
+	private static function refresh_site() {
+		if ( function_exists( 'opcache_reset' ) ) {
+			@opcache_reset(); // phpcs:ignore
+		}
+		wp_cache_flush();
+		if ( class_exists( 'Slipstream_Cache' ) ) {
+			Slipstream_Cache::write_config();
+			Slipstream_Cache::purge_all();
+		}
+		do_action( 'lifeboat_restored' );
+	}
+
 	public static function cleanup( array $job ) {
-		if ( ! empty( $job['db']['tables'] ) ) {
-			Lifeboat_DB::drop_temp_tables( $job['db']['tables'] );
+		Lifeboat_Util::rrmdir( self::staging( $job ) );
+		if ( in_array( 'db', $job['components'], true ) ) {
+			Lifeboat_DB::drop_temp_tables();
 		}
 		// A download that never became a complete local copy only wastes disk space.
 		if ( ! empty( $job['bundle'] ) && ! empty( $job['queue'] ) && ! Lifeboat_History::has_local( $job['backup'] ) ) {

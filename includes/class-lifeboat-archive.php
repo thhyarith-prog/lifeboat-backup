@@ -35,6 +35,18 @@ class Lifeboat_Archive_Writer {
 			$this->part['members'] = array();
 			$this->part['raw']     = 0;
 		}
+		// Bytes after the saved size are from a slice that was cut off. Left in, they would make
+		// everything behind them unreadable.
+		$file = $this->part['file'];
+		$size = $this->part['members'] && isset( $this->part['size'] ) ? (int) $this->part['size'] : 0;
+		clearstatcache( true, $file );
+		if ( is_file( $file ) && filesize( $file ) !== $size ) {
+			$fh = filesize( $file ) > $size ? @fopen( $file, 'r+b' ) : false; // phpcs:ignore
+			if ( ! $fh || ! ftruncate( $fh, $size ) ) {
+				throw new RuntimeException( 'Cannot continue archive ' . basename( $file ) . ': part of it is missing.' );
+			}
+			fclose( $fh );
+		}
 		$this->open_member();
 	}
 
@@ -54,8 +66,8 @@ class Lifeboat_Archive_Writer {
 		if ( 0 === $len ) {
 			return;
 		}
-		if ( false === gzwrite( $this->gz, $data ) ) {
-			throw new RuntimeException( 'Write failed (disk full?) for ' . basename( $this->part['file'] ) );
+		if ( gzwrite( $this->gz, $data ) !== $len ) {
+			throw $this->full();
 		}
 		$this->member_bytes += $len;
 		$this->part['raw']  += $len;
@@ -64,15 +76,34 @@ class Lifeboat_Archive_Writer {
 	/** Start a new gzip member if the current one is large. Call only at a safe boundary. */
 	public function maybe_rotate() {
 		if ( $this->member_bytes >= self::MEMBER_MAX ) {
-			gzclose( $this->gz );
+			$this->end_member();
 			$this->open_member();
+		}
+	}
+
+	private function full() {
+		return new RuntimeException( sprintf( __( 'Could not write %s: the disk is probably full.', 'lifeboat-backup' ), basename( $this->part['file'] ) ) );
+	}
+
+	/** Close the gzip member and make sure all of it reached the disk: its last 4 bytes hold its length. */
+	private function end_member() {
+		gzclose( $this->gz );
+		$this->gz = false;
+		if ( $this->member_bytes > 0 ) {
+			$fh  = @fopen( $this->part['file'], 'rb' ); // phpcs:ignore
+			$end = $fh && 0 === fseek( $fh, -4, SEEK_END ) ? (string) fread( $fh, 4 ) : '';
+			if ( $fh ) {
+				fclose( $fh );
+			}
+			if ( pack( 'V', $this->member_bytes & 0xFFFFFFFF ) !== $end ) {
+				throw $this->full();
+			}
 		}
 	}
 
 	public function close() {
 		if ( $this->gz ) {
-			gzclose( $this->gz );
-			$this->gz = false;
+			$this->end_member();
 		}
 		clearstatcache( true, $this->part['file'] );
 		$this->part['size'] = is_file( $this->part['file'] ) ? filesize( $this->part['file'] ) : 0;
@@ -211,6 +242,9 @@ class Lifeboat_Tar_Extractor {
 
 	public $files = 0;
 
+	/** @var string[] Files that could not be written. */
+	public $failed = array();
+
 	public function __construct( array &$state, $root, $filter = null ) {
 		$this->st     =& $state;
 		$this->root   = rtrim( wp_normalize_path( $root ), '/' );
@@ -307,21 +341,31 @@ class Lifeboat_Tar_Extractor {
 		$kind = ( '0' === $type || "\0" === $type ) && $path ? 'file' : 'skip';
 		if ( 'file' === $kind ) {
 			wp_mkdir_p( dirname( $path ) );
-			$fh = @fopen( $path, 'wb' ); // phpcs:ignore
+			$fh = is_dir( $path ) ? false : @fopen( $path, 'wb' ); // phpcs:ignore
 			if ( $fh ) {
 				fclose( $fh );
 			} else {
-				$kind = 'skip';
+				$kind           = 'skip';
+				$this->failed[] = $name;
 			}
 		}
-		$this->st['entry'] = array( 'kind' => $kind, 'left' => $size, 'pad' => Lifeboat_Archive_Writer::pad( $size ), 'path' => $path, 'mtime' => $mtime );
+		$this->st['entry'] = array( 'kind' => $kind, 'left' => $size, 'pad' => Lifeboat_Archive_Writer::pad( $size ), 'path' => $path, 'mtime' => $mtime, 'size' => $size );
 	}
 
 	private function write_entry( array $e, $bytes ) {
 		if ( 'long' === $e['kind'] ) {
 			$this->st['long'] .= $bytes;
 		} elseif ( 'file' === $e['kind'] ) {
-			file_put_contents( $e['path'], $bytes, FILE_APPEND ); // phpcs:ignore
+			// Written at its exact place: a slice that was cut off may have written these bytes already.
+			$at = $e['size'] - $e['left'];
+			$fh = @fopen( $e['path'], 'c+b' ); // phpcs:ignore
+			$ok = $fh && ftruncate( $fh, $at ) && 0 === fseek( $fh, $at ) && fwrite( $fh, $bytes ) === strlen( $bytes );
+			if ( $fh ) {
+				fclose( $fh );
+			}
+			if ( ! $ok ) {
+				throw new RuntimeException( sprintf( __( 'Could not write %s: the disk is probably full.', 'lifeboat-backup' ), basename( $e['path'] ) ) );
+			}
 		}
 	}
 
@@ -338,8 +382,17 @@ class Lifeboat_Tar_Extractor {
 
 	/** Resolve an archive path inside the restore root; null for unsafe or filtered paths. */
 	private function safe_path( $name ) {
-		$name = ltrim( str_replace( '\\', '/', $name ), '/' );
-		if ( '' === $name || preg_match( '~(^|/)\.\.(/|$)~', $name ) || preg_match( '~^[a-z]:~i', $name ) ) {
+		// "./x" and "a//x" are other spellings of a path the filter below may protect.
+		$name = implode(
+			'/',
+			array_filter(
+				explode( '/', str_replace( '\\', '/', $name ) ),
+				function ( $s ) {
+					return '' !== $s && '.' !== $s;
+				}
+			)
+		);
+		if ( '' === $name || false !== strpos( $name, "\0" ) || preg_match( '~(^|/)\.\.(/|$)~', $name ) || preg_match( '~^[a-z]:~i', $name ) ) {
 			return null;
 		}
 		if ( $this->filter && ! call_user_func( $this->filter, $name ) ) {

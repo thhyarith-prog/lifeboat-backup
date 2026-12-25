@@ -222,7 +222,9 @@ class Lifeboat_Vault {
 		ftruncate( $out, $pos );
 		fseek( $out, $pos );
 		if ( 0 === $pos ) {
-			fwrite( $out, $header );
+			if ( fwrite( $out, $header ) !== self::HEADER ) {
+				throw new RuntimeException( __( 'Encryption failed. Check free disk space.', 'lifeboat-backup' ) );
+			}
 		}
 		fseek( $in, $index * self::CHUNK );
 		$st['done'] = $index * self::CHUNK;
@@ -237,7 +239,7 @@ class Lifeboat_Vault {
 				}
 				$tag = '';
 				$ct  = openssl_encrypt( $data, 'aes-256-gcm', $fkey, OPENSSL_RAW_DATA, self::nonce( $index, $last ), $tag, $header, self::TAG );
-				if ( false === $ct || false === fwrite( $out, $ct . $tag ) ) {
+				if ( false === $ct || fwrite( $out, $ct . $tag ) !== strlen( $ct ) + self::TAG ) {
 					throw new RuntimeException( __( 'Encryption failed. Check free disk space.', 'lifeboat-backup' ) );
 				}
 				$st['done'] += $len;

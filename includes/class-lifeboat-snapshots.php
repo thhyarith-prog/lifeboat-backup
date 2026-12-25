@@ -257,14 +257,6 @@ class Lifeboat_Snapshots {
 		$target = 'plugin' === $r['type'] ? WP_PLUGIN_DIR . '/' . $r['slug'] : get_theme_root( $r['slug'] ) . '/' . $r['slug'];
 		$target = untrailingslashit( wp_normalize_path( $target ) );
 
-		// Make the rollback undoable: snapshot what is there now.
-		if ( is_dir( $target ) ) {
-			$now = self::item( 'plugin' === $r['type'] ? array( 'plugin' => $r['file'] ) : array( 'theme' => $r['slug'] ) );
-			if ( $now ) {
-				self::take( $now, 'rollback' );
-			}
-		}
-
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 		if ( ! WP_Filesystem() || ! $wp_filesystem ) {
 			return new WP_Error( 'lifeboat_fs', __( 'WordPress cannot write to the plugins folder on this server.', 'lifeboat-backup' ) );
@@ -276,6 +268,15 @@ class Lifeboat_Snapshots {
 		if ( is_wp_error( $unzip ) || ! is_dir( $fresh ) ) {
 			$wp_filesystem->delete( $tmp, true );
 			return is_wp_error( $unzip ) ? $unzip : new WP_Error( 'lifeboat_snapshot', __( 'The snapshot file is damaged.', 'lifeboat-backup' ) );
+		}
+
+		// Make the rollback undoable: snapshot what is there now. (After unpacking: the
+		// new snapshot may push the oldest one out, and that can be the one being restored.)
+		if ( is_dir( $target ) ) {
+			$now = self::item( 'plugin' === $r['type'] ? array( 'plugin' => $r['file'] ) : array( 'theme' => $r['slug'] ) );
+			if ( $now ) {
+				self::take( $now, 'rollback' );
+			}
 		}
 
 		// Swap: current → aside, snapshot → in place. Undo the first step if the second fails.

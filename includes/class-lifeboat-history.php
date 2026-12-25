@@ -15,10 +15,22 @@ class Lifeboat_History {
 	public static function all() {
 		$h = get_option( self::OPTION, array() );
 		$h = is_array( $h ) ? $h : array();
+		foreach ( $h as $id => $e ) {
+			if ( ! is_array( $e ) || empty( $e['id'] ) || ! isset( $e['time'], $e['components'], $e['files'] ) || ! is_numeric( $e['time'] ) || ! is_array( $e['components'] ) || ! is_array( $e['files'] ) ) {
+				unset( $h[ $id ] ); // One damaged line must not take the whole list down.
+				continue;
+			}
+			$h[ $id ]['kind']   = self::kind( $e['components'] );
+			$h[ $id ]['remote'] = isset( $e['remote'] ) ? (array) $e['remote'] : array();
+		}
+		return self::newest_first( $h );
+	}
+
+	private static function newest_first( array $h ) {
 		uasort(
 			$h,
 			function ( $a, $b ) {
-				return $b['time'] - $a['time'];
+				return (int) $b['time'] <=> (int) $a['time'];
 			}
 		);
 		return $h;
@@ -33,7 +45,7 @@ class Lifeboat_History {
 		$h                 = self::all();
 		$h[ $entry['id'] ] = $entry;
 		if ( count( $h ) > self::MAX ) {
-			$h = array_slice( $h, 0, self::MAX, true );
+			$h = array_slice( self::newest_first( $h ), 0, self::MAX, true );
 		}
 		update_option( self::OPTION, $h, false );
 	}
@@ -63,6 +75,11 @@ class Lifeboat_History {
 			$m = Lifeboat_Util::read_json( $mf );
 			if ( ! $m || empty( $m['id'] ) || isset( $h[ $m['id'] ] ) ) {
 				continue;
+			}
+			try {
+				Lifeboat_Bundle::check( $m );
+			} catch ( Throwable $e ) {
+				continue; // Not a backup of ours, or damaged.
 			}
 			$h[ $m['id'] ] = self::entry_from_manifest( $m );
 			$changed       = true;
@@ -128,8 +145,11 @@ class Lifeboat_History {
 		);
 	}
 
-	/** "db" backups and "full" backups are retained separately. */
+	/** Kept separately: database only, "full" (with the uploads), and quick ones without uploads. */
 	public static function kind( array $components ) {
-		return array( 'db' ) === array_values( $components ) ? 'db' : 'full';
+		if ( array( 'db' ) === array_values( $components ) ) {
+			return 'db';
+		}
+		return in_array( 'uploads', $components, true ) ? 'full' : 'partial';
 	}
 }

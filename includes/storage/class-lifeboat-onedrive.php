@@ -101,11 +101,24 @@ class Lifeboat_OneDrive extends Lifeboat_OAuth_Destination {
 			$s['remote_id'] = $r['json']['id'];
 			return true;
 		}
+		if ( 416 === $r['code'] ) {
+			// OneDrive has this piece already (its answer got lost). Ask where to go on.
+			$q = $this->http( 'GET', $s['url'] );
+			if ( 200 === $q['code'] && isset( $q['json']['nextExpectedRanges'][0] ) ) {
+				$s['offset'] = (int) $q['json']['nextExpectedRanges'][0];
+				return false;
+			}
+			throw new Lifeboat_Remote_Exception( 'OneDrive: the upload has to start again.', true, true );
+		}
 		$this->fail( $r, __( 'Upload', 'lifeboat-backup' ) );
 	}
 
 	public function delete( $remote_id ) {
 		$this->api( 'DELETE', self::GRAPH . '/me/drive/items/' . rawurlencode( $remote_id ), null, array(), array( 204, 404 ) );
+	}
+
+	protected function signed_url() {
+		return true;
 	}
 
 	protected function download_request( $remote_id ) {

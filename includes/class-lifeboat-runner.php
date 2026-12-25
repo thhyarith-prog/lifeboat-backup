@@ -24,16 +24,34 @@ class Lifeboat_Runner {
 	const EASY_BPS = 8388608;
 
 	public static function job_file() {
-		return Lifeboat_Util::backup_dir() . '/.job.json';
+		return Lifeboat_Util::backup_dir() . '/.job.php'; // Starts with an exit: opening its address shows nothing.
 	}
 
 	public static function job() {
-		return Lifeboat_Util::read_json( self::job_file() );
+		$job = Lifeboat_Util::read_json( self::job_file() );
+		$old = Lifeboat_Util::backup_dir() . '/.job.json'; // Name used before 1.1.1.
+		if ( null === $job && is_file( $old ) ) {
+			$job = Lifeboat_Util::read_json( $old );
+			if ( null === $job || Lifeboat_Util::write_json( self::job_file(), $job ) ) {
+				@unlink( $old ); // phpcs:ignore
+			}
+		}
+		return $job;
 	}
 
 	public static function save( array $job ) {
 		$job['updated'] = time();
-		Lifeboat_Util::write_json( self::job_file(), $job );
+		if ( ! Lifeboat_Util::write_json( self::job_file(), $job ) ) {
+			throw new RuntimeException( __( 'Could not save the progress of this job: the disk is probably full.', 'lifeboat-backup' ) );
+		}
+	}
+
+	/** Save in the middle of a slice, after a piece of work that never has to be done again. */
+	public static function checkpoint( array &$job ) {
+		if ( isset( $job['attempts'] ) ) {
+			$job['attempts'] = 1;
+		}
+		self::save( $job );
 	}
 
 	public static function is_active( $job = null ) {
@@ -60,8 +78,12 @@ class Lifeboat_Runner {
 		}
 		$lock = self::lock( true );
 		$job  = self::job();
+		if ( ! self::is_active( $job ) ) {
+			self::unlock( $lock ); // It finished while we waited.
+			return;
+		}
 		$job['status']  = 'cancelled';
-		$job['message'] = __( 'Cancelled.', 'lifeboat-backup' );
+		$job['message'] = 'backup' === $job['type'] && Lifeboat_Backup::is_complete( $job ) ? __( 'Stopped. The backup on this server is complete and was kept.', 'lifeboat-backup' ) : __( 'Cancelled.', 'lifeboat-backup' );
 		self::save( $job );
 		self::handler( $job )::cleanup( $job );
 		self::unlock( $lock );
@@ -196,6 +218,16 @@ class Lifeboat_Runner {
 		unset( $job['busy_since'] );
 
 		$budget = null === $budget ? self::BUDGET[ $job['mode'] ] : $budget;
+		// Counted before the work starts and cleared after it. If the server kills PHP every time
+		// (out of memory, a short time limit), the count grows: try smaller steps, then give up and
+		// say so instead of blocking every later backup.
+		$job['attempts'] = isset( $job['attempts'] ) ? (int) $job['attempts'] + 1 : 1;
+		if ( $job['attempts'] > 1 ) {
+			$job['budget'] = max( 3, (int) ( ( isset( $job['budget'] ) ? $job['budget'] : $budget ) / 2 ) );
+		}
+		if ( ! empty( $job['budget'] ) ) {
+			$budget = min( $budget, $job['budget'] );
+		}
 		if ( function_exists( 'set_time_limit' ) ) {
 			@set_time_limit( $budget + 120 ); // phpcs:ignore
 		}
@@ -205,19 +237,45 @@ class Lifeboat_Runner {
 		$deadline = microtime( true ) + $budget;
 		$handler  = self::handler( $job );
 		try {
+			if ( $job['attempts'] > 5 ) {
+				throw new RuntimeException( sprintf( /* translators: %s: what it was doing */ __( 'The server stopped this job five times in a row while it was working on: %s. Usually PHP runs out of memory or time; ask your host to raise memory_limit and max_execution_time.', 'lifeboat-backup' ), $job['message'] ) );
+			}
+			self::save( $job );
 			$handler::step( $job, $deadline );
+			$job['attempts'] = 0;
 		} catch ( Throwable $e ) {
 			$job['status']  = 'failed';
 			$job['error']   = $e->getMessage();
 			$job['message'] = $e->getMessage();
-			self::save( $job );
-			$handler::cleanup( $job );
-			if ( 'backup' === $job['type'] ) {
-				update_option( 'lifeboat_last_backup', array( 'time' => time(), 'id' => $job['id'], 'status' => 'failed', 'message' => $job['message'], 'trigger' => $job['trigger'] ), false );
+			// Each on its own: whatever goes wrong while tidying up, the failure is recorded and emailed.
+			foreach ( array(
+				function () use ( &$job ) {
+					Lifeboat_Runner::save( $job );
+				},
+				function () use ( $handler, $job ) {
+					$handler::cleanup( $job );
+				},
+				function () use ( $job ) {
+					if ( 'backup' === $job['type'] ) {
+						Lifeboat_Backup::record( $job, array( 'status' => 'failed', 'message' => $job['message'] ) );
+					}
+				},
+				function () use ( $job ) {
+					Lifeboat_Plugin::notify( $job );
+				},
+			) as $do ) {
+				try {
+					$do();
+				} catch ( Throwable $ignored ) {
+					continue;
+				}
 			}
-			Lifeboat_Plugin::notify( $job );
 		}
-		self::save( $job );
+		try {
+			self::save( $job );
+		} catch ( Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
+			// Disk full: the state from before this slice stays, and the attempt counts.
+		}
 		self::unlock( $lock );
 
 		if ( self::is_active( $job ) && empty( $job['retry_at'] ) ) {

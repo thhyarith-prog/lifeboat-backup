@@ -26,6 +26,16 @@ $fmt       = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
 		<div>
 			<h2><?php esc_html_e( 'Back up now', 'lifeboat-backup' ); ?></h2>
 			<?php Lifeboat_Admin::last_backup_status(); ?>
+			<?php
+			list( $lb_safe, $lb_note ) = Lifeboat_Admin::protection();
+			if ( Lifeboat_Admin::overdue() ) {
+				$lb_safe = 'fail';
+				$lb_note = __( 'Scheduled backups are overdue: the site\'s background tasks (WP-Cron) are not running. Ask your host to open wp-cron.php every few minutes.', 'lifeboat-backup' );
+			}
+			if ( $history && 'ok' !== $lb_safe ) :
+				?>
+				<p class="lb-warn"><?php echo esc_html( $lb_note ); ?></p>
+			<?php endif; ?>
 			<p class="lb-muted">
 				<?php
 				if ( $next_full ) {
@@ -68,7 +78,7 @@ $fmt       = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
 	<section class="lb-card lb-job" id="lb-job" hidden aria-labelledby="lb-job-title">
 		<div class="lb-job__head">
 			<span class="lb-job__icon" aria-hidden="true" hidden></span>
-			<h2 class="lb-job__title" id="lb-job-title"></h2>
+			<h2 class="lb-job__title" id="lb-job-title" role="status" tabindex="-1"></h2>
 			<button type="button" class="button lb-job__cancel"><?php esc_html_e( 'Stop', 'lifeboat-backup' ); ?></button>
 			<button type="button" class="button-link lb-job__dismiss" aria-label="<?php esc_attr_e( 'Dismiss', 'lifeboat-backup' ); ?>" hidden>&times;</button>
 		</div>
@@ -82,14 +92,14 @@ $fmt       = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
 
 <section class="lb-card">
 	<div class="lb-head">
-		<h2><?php esc_html_e( 'Your backups', 'lifeboat-backup' ); ?></h2>
+		<h2 id="lb-list-t" tabindex="-1"><?php esc_html_e( 'Your backups', 'lifeboat-backup' ); ?></h2>
 		<div class="lb-import">
 			<input type="file" id="lb-import" class="screen-reader-text" accept=".tar,application/x-tar" tabindex="-1" aria-hidden="true">
 			<button type="button" class="button" id="lb-import-btn"><?php esc_html_e( 'Restore from a file', 'lifeboat-backup' ); ?></button>
 		</div>
 	</div>
-	<p class="lb-muted"><?php esc_html_e( 'Each backup is one file. Keep a copy anywhere, then use it here or on another WordPress site with Lifeboat to restore.', 'lifeboat-backup' ); ?></p>
-	<div class="lb-import__state" hidden><div class="lb-progress" role="progressbar" aria-label="<?php esc_attr_e( 'Upload progress', 'lifeboat-backup' ); ?>" aria-valuemin="0" aria-valuemax="100"><span></span></div><p role="status" aria-live="polite"></p></div>
+	<p class="lb-muted"><?php esc_html_e( 'Each backup is one file. Keep a copy anywhere, then use it here or on another WordPress site with Lifeboat to restore. Only restore files you trust: a backup can take full control of a site.', 'lifeboat-backup' ); ?></p>
+	<div class="lb-import__state" hidden><div class="lb-progress" role="progressbar" aria-label="<?php esc_attr_e( 'Upload progress', 'lifeboat-backup' ); ?>" aria-valuemin="0" aria-valuemax="100"><span></span></div><p class="lb-import__text" aria-hidden="true"></p><p class="screen-reader-text" role="status"></p></div>
 	<?php if ( ! $history ) : ?>
 		<p class="lb-empty"><?php esc_html_e( 'No backups yet. Start your first one above — it runs in the background.', 'lifeboat-backup' ); ?></p>
 	<?php else : ?>
@@ -112,14 +122,19 @@ $fmt       = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
 				$enc    = ! empty( $e['encryption'] );
 				$locked = $enc && ! Lifeboat_Vault::can_open( (array) $e['encryption'] );
 				?>
-				<tr data-backup="<?php echo esc_attr( $id ); ?>" data-encrypted="<?php echo $enc ? '1' : ''; ?>" data-locked="<?php echo $locked ? '1' : ''; ?>" data-components="<?php echo esc_attr( wp_json_encode( $comps ) ); ?>" data-sources="<?php echo esc_attr( wp_json_encode( $where ) ); ?>">
+				<tr data-backup="<?php echo esc_attr( $id ); ?>" data-imported="<?php echo empty( $e['imported'] ) ? '' : '1'; ?>" data-encrypted="<?php echo $enc ? '1' : ''; ?>" data-locked="<?php echo $locked ? '1' : ''; ?>" data-components="<?php echo esc_attr( wp_json_encode( $comps ) ); ?>" data-sources="<?php echo esc_attr( wp_json_encode( $where ) ); ?>">
 					<td>
 						<strong><?php echo esc_html( wp_date( $fmt, $e['time'] ) ); ?></strong>
 						<br><span class="lb-badge lb-badge--<?php echo esc_attr( $e['trigger'] ); ?>"><?php echo esc_html( Lifeboat_Admin::trigger_label( $e['trigger'] ) ); ?></span>
+						<?php if ( ! empty( $e['imported'] ) ) : ?>
+							<span class="lb-badge"><?php esc_html_e( 'Added by hand', 'lifeboat-backup' ); ?></span>
+						<?php endif; ?>
 						<?php if ( 'done' !== $e['status'] ) : ?>
 							<span class="lb-badge lb-badge--warn"><?php esc_html_e( 'Incomplete', 'lifeboat-backup' ); ?></span>
 						<?php elseif ( ! empty( $e['failed'] ) ) : ?>
 							<span class="lb-badge lb-badge--warn" title="<?php echo esc_attr( sprintf( __( 'Not uploaded to: %s', 'lifeboat-backup' ), implode( ', ', array_map( function ( $d ) use ( $dests ) { return isset( $dests[ $d ] ) ? $dests[ $d ]->label() : $d; }, $e['failed'] ) ) ) ); ?>">! <?php esc_html_e( 'Partial', 'lifeboat-backup' ); ?></span>
+						<?php elseif ( ! empty( $e['missed'] ) ) : ?>
+							<span class="lb-badge lb-badge--warn">! <?php echo esc_html( sprintf( /* translators: %s: number of items */ _n( '%s item left out', '%s items left out', $e['missed'], 'lifeboat-backup' ), number_format_i18n( $e['missed'] ) ) ); ?></span>
 						<?php else : ?>
 							<span class="lb-badge lb-badge--ok">&#10003; <?php esc_html_e( 'Successful', 'lifeboat-backup' ); ?></span>
 						<?php endif; ?>
@@ -139,11 +154,11 @@ $fmt       = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
 						<?php echo $where || ! empty( $e['failed'] ) ? '' : '—'; ?>
 					</td>
 					<td class="lb-actions">
-						<button type="button" class="button button-small" data-act="restore"><?php esc_html_e( 'Restore', 'lifeboat-backup' ); ?></button>
+						<button type="button" class="button button-small" data-act="restore"><?php esc_html_e( 'Restore', 'lifeboat-backup' ); ?><span class="screen-reader-text"> <?php echo esc_html( wp_date( $fmt, $e['time'] ) ); ?></span></button>
 						<?php if ( ! empty( $e['local'] ) ) : ?>
-							<a class="button button-small" href="<?php echo esc_url( wp_nonce_url( add_query_arg( array( 'action' => 'lifeboat_download', 'backup' => $id ), admin_url( 'admin-post.php' ) ), 'lifeboat_download' ) ); ?>"><?php esc_html_e( 'Download', 'lifeboat-backup' ); ?></a>
+							<a class="button button-small" href="<?php echo esc_url( wp_nonce_url( add_query_arg( array( 'action' => 'lifeboat_download', 'backup' => $id ), admin_url( 'admin-post.php' ) ), 'lifeboat_download' ) ); ?>"><?php esc_html_e( 'Download', 'lifeboat-backup' ); ?><span class="screen-reader-text"> <?php echo esc_html( wp_date( $fmt, $e['time'] ) ); ?></span></a>
 						<?php endif; ?>
-						<button type="button" class="button button-small button-link-delete" data-act="delete"><?php esc_html_e( 'Delete', 'lifeboat-backup' ); ?></button>
+						<button type="button" class="button button-small button-link-delete" data-act="delete"><?php esc_html_e( 'Delete', 'lifeboat-backup' ); ?><span class="screen-reader-text"> <?php echo esc_html( wp_date( $fmt, $e['time'] ) ); ?></span></button>
 					</td>
 				</tr>
 			<?php endforeach; ?>
@@ -181,7 +196,7 @@ $fmt       = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
 						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline" data-pd-confirm="<?php echo esc_attr( sprintf( __( 'Delete the saved copy of %1$s %2$s?', 'lifeboat-backup' ), $sn['name'], $sn['version'] ) ); ?>">
 							<input type="hidden" name="action" value="lifeboat_snapshot_delete"><input type="hidden" name="snapshot" value="<?php echo esc_attr( $sn['id'] ); ?>">
 							<?php wp_nonce_field( 'lifeboat_snapshot_delete_' . $sn['id'] ); ?>
-							<button class="button button-small button-link-delete"><?php esc_html_e( 'Delete', 'lifeboat-backup' ); ?></button>
+							<button class="button button-small button-link-delete"><?php esc_html_e( 'Delete', 'lifeboat-backup' ); ?><span class="screen-reader-text"> <?php echo esc_html( $sn['name'] . ' ' . $sn['version'] ); ?></span></button>
 						</form>
 					</td>
 				</tr>
@@ -195,6 +210,7 @@ $fmt       = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
 	<form method="dialog" class="lb-restore-form">
 		<h2 id="lb-restore-title"><?php esc_html_e( 'Restore backup', 'lifeboat-backup' ); ?></h2>
 		<p class="lb-restore-date lb-muted"></p>
+		<p class="lb-warn lb-restore-trust" hidden><?php esc_html_e( 'This file was added by hand. Only restore files you trust: a backup can take full control of this site.', 'lifeboat-backup' ); ?></p>
 		<fieldset class="lb-restore-parts"><legend><?php esc_html_e( 'What to restore', 'lifeboat-backup' ); ?></legend></fieldset>
 		<fieldset class="lb-restore-source"><legend><?php esc_html_e( 'Restore from', 'lifeboat-backup' ); ?></legend></fieldset>
 		<label class="lb-password" hidden><span class="lb-label"><?php esc_html_e( 'Encryption password for this backup', 'lifeboat-backup' ); ?></span><input type="password" name="password" class="regular-text" autocomplete="current-password"><small class="lb-muted"><?php esc_html_e( 'This backup was encrypted with a password this site does not have.', 'lifeboat-backup' ); ?></small></label>

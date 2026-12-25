@@ -20,6 +20,9 @@ class Lifeboat_Plugin {
 	}
 
 	private function __construct() {
+		if ( is_multisite() && ! is_main_site() && isset( ( (array) get_site_option( 'active_sitewide_plugins', array() ) )[ plugin_basename( LIFEBOAT_FILE ) ] ) ) {
+			return; // One backup covers the whole network: it runs, and is managed, on the main site.
+		}
 		Lifeboat_Scheduler::init();
 		Lifeboat_Snapshots::init();
 		add_filter( 'cron_schedules', array( __CLASS__, 'cron_schedules' ) );
@@ -46,7 +49,18 @@ class Lifeboat_Plugin {
 		}
 		Lifeboat_Scheduler::ensure();
 		if ( get_option( 'lifeboat_version' ) !== LIFEBOAT_VERSION ) {
-			update_option( 'lifeboat_version', LIFEBOAT_VERSION, false );
+			self::upgrade( (string) get_option( 'lifeboat_version' ) );
+		}
+	}
+
+	private static function upgrade( $from ) {
+		if ( Lifeboat_Runner::is_active() ) {
+			return; // After the running job.
+		}
+		update_option( 'lifeboat_version', LIFEBOAT_VERSION, true );
+		if ( '' !== $from && version_compare( $from, '1.1.1', '<' ) ) {
+			Lifeboat_Util::rename_dir();
+			Lifeboat_Crypto::relock();
 		}
 	}
 
@@ -73,7 +87,7 @@ class Lifeboat_Plugin {
 	/** Email the result of a finished, failed or partially failed job. */
 	public static function notify( array $job ) {
 		$when = Lifeboat_Settings::get( 'notify' );
-		$bad  = 'failed' === $job['status'] || ! empty( $job['failed_dest'] );
+		$bad  = 'failed' === $job['status'] || ! empty( $job['failed_dest'] ) || ! empty( $job['problems'] );
 		if ( 'never' === $when || ( 'failures' === $when && ! $bad ) ) {
 			return;
 		}

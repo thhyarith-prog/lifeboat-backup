@@ -162,23 +162,4 @@ class Lifeboat_Dropbox extends Lifeboat_OAuth_Destination {
 			$this->auth( array( 'Dropbox-API-Arg' => self::arg( array( 'path' => $remote_id ) ) ) ),
 		);
 	}
-
-	/** Dropbox content downloads are POST requests. */
-	public function download_chunk( array &$session, $remote_id, $local, $size ) {
-		if ( ! isset( $session['offset'] ) ) {
-			$session['offset'] = 0;
-			file_put_contents( $local, '' ); // phpcs:ignore
-		}
-		$start = (int) $session['offset'];
-		$end   = min( $size, $start + $this->chunk_size() ) - 1;
-		list( $url, $headers ) = $this->download_request( $remote_id );
-		$r = $this->http( 'POST', $url, array( 'headers' => array_merge( $headers, array( 'Range' => "bytes={$start}-{$end}" ) ) ) );
-		if ( 200 !== $r['code'] && 206 !== $r['code'] ) {
-			$this->fail( $r, __( 'Download', 'lifeboat-backup' ) );
-		}
-		$body = 200 === $r['code'] && $start > 0 ? substr( $r['body'], $start, $end - $start + 1 ) : $r['body'];
-		self::append( $local, $start, $body );
-		$session['offset'] = $start + strlen( $body );
-		return $session['offset'] >= $size;
-	}
 }

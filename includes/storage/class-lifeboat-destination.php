@@ -155,6 +155,10 @@ abstract class Lifeboat_Destination {
 			'headers' => wp_remote_retrieve_headers( $res ),
 			'json'    => json_decode( $body, true ),
 		);
+		if ( 401 === $code && isset( $args['headers']['Authorization'] ) ) {
+			$this->renew_access(); // Refused before its time: the next try signs in again.
+			$out['expired'] = true;
+		}
 		return $out;
 	}
 
@@ -172,7 +176,7 @@ abstract class Lifeboat_Destination {
 		if ( '' === $msg ) {
 			$msg = substr( wp_strip_all_tags( $r['body'] ), 0, 200 );
 		}
-		$retry = 429 === $r['code'] || $r['code'] >= 500;
+		$retry = 429 === $r['code'] || $r['code'] >= 500 || ! empty( $r['expired'] );
 		throw new Lifeboat_Remote_Exception( sprintf( '%s: %s failed (HTTP %d) %s', $this->label(), $context, $r['code'], $msg ), $retry, 404 === $r['code'] || 410 === $r['code'] );
 	}
 
@@ -196,7 +200,22 @@ abstract class Lifeboat_Destination {
 		return $data;
 	}
 
+	/** Forget the remembered cloud folder, so the next upload finds or creates it again. */
+	public function forget_folder() {
+		if ( $this->get_value( 'folder_id' ) ) {
+			$this->set( array( 'folder_id' => '' ) );
+		}
+	}
+
 	/* --------------------------------------------------------- download */
+
+	/** True when download_request() returns an address that works for a while without signing in. */
+	protected function signed_url() {
+		return false;
+	}
+
+	/** The provider refused the access token before its time: get a new one. */
+	protected function renew_access() {}
 
 	/**
 	 * Download the next range of a remote file, appending to $local.
@@ -204,20 +223,31 @@ abstract class Lifeboat_Destination {
 	 * @return bool True when complete.
 	 */
 	public function download_chunk( array &$session, $remote_id, $local, $size ) {
-		if ( empty( $session['url'] ) ) {
-			list( $session['url'], $session['headers'] ) = $this->download_request( $remote_id );
-			$session['offset']                           = 0;
-			file_put_contents( $local, '' ); // phpcs:ignore
-		}
-		$start = (int) $session['offset'];
+		$session += array( 'offset' => 0, 'url' => '' );
+		$start    = (int) $session['offset'];
 		if ( $start >= $size ) {
 			return true;
 		}
 		$end = min( $size, $start + $this->chunk_size() ) - 1;
-		$r   = $this->http( 'GET', $session['url'], array( 'headers' => array_merge( (array) $session['headers'], array( 'Range' => "bytes={$start}-{$end}" ) ), 'redirection' => 5 ) );
+		for ( $try = 0; $try < 2; $try++ ) {
+			// The sign-in header is made for each request: it expires, and must not be stored with the job.
+			$request = $session['url'] ? array( $session['url'], array() ) : $this->download_request( $remote_id );
+			$r       = $this->http( 'GET', $request[0], array( 'headers' => array_merge( $request[1], array( 'Range' => "bytes={$start}-{$end}" ) ), 'redirection' => 5 ) );
+			if ( 200 === $r['code'] || 206 === $r['code'] ) {
+				$session['url'] = $this->signed_url() ? $request[0] : '';
+				break;
+			}
+			if ( ! in_array( $r['code'], array( 401, 403, 404, 410 ), true ) ) {
+				break;
+			}
+			// Expired halfway: sign in again and go on from the same place.
+			$session['url'] = '';
+		}
 		if ( 200 !== $r['code'] && 206 !== $r['code'] ) {
-			$session['url'] = ''; // Signed URLs expire: ask for a fresh one next time.
-			$this->fail( $r, 'Download' );
+			$this->fail( $r, __( 'Download', 'lifeboat-backup' ) );
+		}
+		if ( '' === $r['body'] ) {
+			throw new Lifeboat_Remote_Exception( sprintf( __( '%s sent an empty answer.', 'lifeboat-backup' ), $this->label() ), true );
 		}
 		$body = 200 === $r['code'] && $start > 0 ? substr( $r['body'], $start, $end - $start + 1 ) : $r['body'];
 		self::append( $local, $start, $body );

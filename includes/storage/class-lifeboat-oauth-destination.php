@@ -254,6 +254,10 @@ abstract class Lifeboat_OAuth_Destination extends Lifeboat_Destination {
 		wp_cache_delete( 'notoptions', 'options' );
 	}
 
+	protected function renew_access() {
+		$this->set( array( 'expires' => 0 ) );
+	}
+
 	private function token_valid() {
 		return (int) $this->get_value( 'expires', 0 ) > time() + 60 && '' !== $this->secret( 'access_token' );
 	}

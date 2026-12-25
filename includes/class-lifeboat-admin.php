@@ -9,7 +9,10 @@ defined( 'ABSPATH' ) || exit;
 
 class Lifeboat_Admin {
 
-	const CAP = 'manage_options';
+	/** On a multisite network a backup holds every site's data, so only network admins may touch it. */
+	public static function cap() {
+		return is_multisite() ? 'manage_network_options' : 'manage_options';
+	}
 
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
@@ -28,7 +31,7 @@ class Lifeboat_Admin {
 	}
 
 	public static function menu() {
-		add_submenu_page( Prasat_Hub::SLUG, 'Lifeboat Backup', 'Lifeboat Backup', self::CAP, 'lifeboat', array( __CLASS__, 'render' ) );
+		add_submenu_page( Prasat_Hub::SLUG, 'Lifeboat Backup', 'Lifeboat Backup', self::cap(), 'lifeboat', array( __CLASS__, 'render' ) );
 	}
 
 	/** True on Lifeboat's own screen (its hook name depends on the menu it lives in). */
@@ -63,7 +66,7 @@ class Lifeboat_Admin {
 	}
 
 	public static function assets( $hook ) {
-		if ( 'index.php' === $hook && current_user_can( self::CAP ) ) {
+		if ( 'index.php' === $hook && current_user_can( self::cap() ) ) {
 			wp_enqueue_style( 'lifeboat-admin', LIFEBOAT_URL . 'assets/admin.css', array(), self::asset_version() ); // Dashboard widget.
 			return;
 		}
@@ -83,8 +86,10 @@ class Lifeboat_Admin {
 				'chunk' => self::import_chunk(),
 				'i18n'  => array(
 					'confirmCancel'  => __( 'Stop this job? Partial files will be removed.', 'lifeboat-backup' ),
-					'confirmDelete'  => __( 'Delete this backup from this server and every cloud storage it was sent to? This cannot be undone.', 'lifeboat-backup' ),
+					/* translators: %s: date of the backup */
+					'confirmDelete'  => __( 'Delete the backup of %s from this server and every cloud storage it was sent to? This cannot be undone.', 'lifeboat-backup' ),
 					'confirmRestore' => __( 'Restore now? The selected parts of your site will be replaced with the backup. Consider making a fresh backup first.', 'lifeboat-backup' ),
+					'confirmImported' => __( 'This file was added by hand. Only restore files you trust: a backup can take full control of this site.', 'lifeboat-backup' ),
 					'error'          => __( 'Something went wrong. Please reload the page.', 'lifeboat-backup' ),
 					'done'           => __( 'Done', 'lifeboat-backup' ),
 					'failed'         => __( 'Failed', 'lifeboat-backup' ),
@@ -109,7 +114,13 @@ class Lifeboat_Admin {
 					'took'           => __( 'Took', 'lifeboat-backup' ),
 					'finishedAt'     => __( 'Finished', 'lifeboat-backup' ),
 					'verified'       => __( 'saved and checksum-verified', 'lifeboat-backup' ),
-					'notUploaded'    => __( 'upload failed (hover for details)', 'lifeboat-backup' ),
+					'notUploaded'    => __( 'upload failed:', 'lifeboat-backup' ),
+					'restorePartial' => __( 'Restore finished with problems', 'lifeboat-backup' ),
+					'copied'         => __( 'Copied', 'lifeboat-backup' ),
+					'copyByHand'     => __( 'Press Ctrl+C (or ⌘C) to copy.', 'lifeboat-backup' ),
+					'refresh'        => __( 'The list below has changed.', 'lifeboat-backup' ),
+					'reload'         => __( 'Refresh the list', 'lifeboat-backup' ),
+					'labels'         => array_combine( Lifeboat_Settings::COMPONENTS, array_map( array( 'Lifeboat_Backup', 'label' ), Lifeboat_Settings::COMPONENTS ) ),
 					'encryption'     => __( 'Encryption', 'lifeboat-backup' ),
 					'encryptedYes'   => __( 'AES-256, password protected', 'lifeboat-backup' ),
 					'passwordLabel'  => __( 'Encryption password for this backup', 'lifeboat-backup' ),
@@ -125,7 +136,7 @@ class Lifeboat_Admin {
 	}
 
 	public static function notices() {
-		if ( ! current_user_can( self::CAP ) ) {
+		if ( ! current_user_can( self::cap() ) ) {
 			return;
 		}
 		$screen = get_current_screen();
@@ -139,11 +150,11 @@ class Lifeboat_Admin {
 			);
 		}
 		// A failed backup is shown everywhere in the admin until a later backup succeeds.
-		$last = get_option( 'lifeboat_last_backup' );
-		if ( $last && 'failed' === $last['status'] && $last['time'] > time() - WEEK_IN_SECONDS && $screen && ! self::on_page() && 'dashboard' !== $screen->id ) {
+		$last = self::last_failure();
+		if ( $last && $last['time'] > time() - WEEK_IN_SECONDS && $screen && ! self::on_page() && 'dashboard' !== $screen->id ) {
 			printf(
 				'<div class="notice notice-error"><p><strong>%s</strong> %s <a href="%s">%s</a></p></div>',
-				esc_html( sprintf( __( 'Lifeboat: the last backup failed %s ago.', 'lifeboat-backup' ), human_time_diff( $last['time'] ) ) ),
+				esc_html( sprintf( /* translators: 1: kind of backup, 2: time */ __( 'Lifeboat: the last %1$s failed %2$s ago.', 'lifeboat-backup' ), self::kind_label( $last['kind'] ), human_time_diff( $last['time'] ) ) ),
 				esc_html( isset( $last['message'] ) ? $last['message'] : '' ),
 				esc_url( self::url() ),
 				esc_html__( 'View details', 'lifeboat-backup' )
@@ -166,9 +177,110 @@ class Lifeboat_Admin {
 		}
 	}
 
+	private static function kind_label( $kind ) {
+		return 'db' === $kind ? __( 'database backup', 'lifeboat-backup' ) : ( 'full' === $kind ? __( 'full backup', 'lifeboat-backup' ) : __( 'quick backup', 'lifeboat-backup' ) );
+	}
+
+	/** The newest failure that no later backup of the same kind (or a full one) has made good. */
+	private static function last_failure() {
+		$kinds = (array) get_option( 'lifeboat_last_by_kind', array() );
+		$last  = get_option( 'lifeboat_last_backup' );
+		if ( is_array( $last ) && ! isset( $last['kind'] ) ) {
+			$kinds['full'] = $last + array( 'kind' => 'full' ); // Saved before 1.1.1.
+		}
+		$good  = isset( $kinds['full'] ) && 'failed' !== $kinds['full']['status'] ? (int) $kinds['full']['time'] : 0;
+		$found = null;
+		foreach ( $kinds as $r ) {
+			if ( is_array( $r ) && isset( $r['kind'] ) && 'failed' === $r['status'] && $r['time'] > $good && ( ! $found || $r['time'] > $found['time'] ) ) {
+				$found = $r;
+			}
+		}
+		return $found;
+	}
+
+	/** Seconds after which a full backup is overdue, from the schedule. */
+	private static function full_backup_limit() {
+		$days = array( 'daily' => 3, 'weekly' => 9, 'monthly' => 34 );
+		$s    = Lifeboat_Settings::get( 'schedule' );
+		return ( isset( $days[ $s ] ) ? $days[ $s ] : 30 ) * DAY_IN_SECONDS;
+	}
+
 	/**
-	 * One-line status of the most recent backup: ✓ successful, ! partial, ✗ failed.
+	 * Could the whole site be brought back today? A small database backup doesn't count as one.
+	 *
+	 * @return array [ok|warn|fail, sentence]
 	 */
+	public static function protection() {
+		if ( Lifeboat_Vault::needs_password() ) {
+			return array( 'fail', __( 'Backups are paused until the encryption password is entered on this site.', 'lifeboat-backup' ) );
+		}
+		$full = null;
+		$any  = null;
+		foreach ( Lifeboat_History::all() as $e ) {
+			if ( ! empty( $e['imported'] ) || 'uploading' === $e['status'] && Lifeboat_Runner::is_active() ) {
+				continue;
+			}
+			$any  = $any ? $any : $e;
+			$full = ! $full && 'full' === $e['kind'] && in_array( 'db', $e['components'], true ) ? $e : $full;
+		}
+		$failed = self::last_failure();
+		if ( ! $any ) {
+			return array( 'fail', $failed ? self::failure_text( $failed ) : __( 'No backup has run yet.', 'lifeboat-backup' ) );
+		}
+		if ( ! $full ) {
+			return array( 'fail', __( 'There is no full backup yet: the database is saved, but not everything it needs. Run a backup with Database and Uploads ticked.', 'lifeboat-backup' ) );
+		}
+		$ago = human_time_diff( $full['time'] );
+		if ( $failed && 'db' !== $failed['kind'] && $failed['time'] > $full['time'] ) {
+			return array( 'fail', self::failure_text( $failed ) );
+		}
+		if ( $full['time'] < time() - self::full_backup_limit() ) {
+			return array( 'warn', sprintf( __( 'The last full backup is %s old. Run one now and check the schedule.', 'lifeboat-backup' ), $ago ) );
+		}
+		if ( ! empty( $full['failed'] ) ) {
+			return array( 'warn', sprintf( __( 'The last full backup, %s ago, did not reach every cloud storage.', 'lifeboat-backup' ), $ago ) );
+		}
+		if ( ! empty( $full['missed'] ) ) {
+			/* translators: 1: time, 2: number of items */
+			return array( 'warn', sprintf( _n( 'The last full backup, %1$s ago, had to leave out %2$d item.', 'The last full backup, %1$s ago, had to leave out %2$d items.', $full['missed'], 'lifeboat-backup' ), $ago, $full['missed'] ) );
+		}
+		if ( $failed ) {
+			return array( 'warn', self::failure_text( $failed ) );
+		}
+		return array( 'ok', sprintf( __( 'Last full backup %s ago.', 'lifeboat-backup' ), $ago ) );
+	}
+
+	private static function failure_text( array $r ) {
+		/* translators: 1: kind of backup, 2: time, 3: reason */
+		return trim( sprintf( __( 'The last %1$s failed %2$s ago. %3$s', 'lifeboat-backup' ), self::kind_label( $r['kind'] ), human_time_diff( $r['time'] ), isset( $r['message'] ) ? $r['message'] : '' ) );
+	}
+
+	/**
+	 * Seconds a scheduled backup is late, or 0. WordPress runs its schedule when somebody visits, so
+	 * on a quiet site being late is normal. It counts when the task still waits 15 minutes after a
+	 * visit that should have started it, or after a whole day.
+	 */
+	public static function overdue() {
+		$first = 0;
+		foreach ( array( Lifeboat_Scheduler::FULL, Lifeboat_Scheduler::DB, 'lifeboat_tick' ) as $hook ) {
+			$next  = (int) wp_next_scheduled( $hook );
+			$first = $next && ( ! $first || $next < $first ) ? $next : $first;
+		}
+		$late = $first ? time() - $first : 0;
+		if ( $late < HOUR_IN_SECONDS ) {
+			return 0;
+		}
+		if ( $late > DAY_IN_SECONDS ) {
+			return $late;
+		}
+		$seen = get_option( 'lifeboat_late' );
+		if ( ! is_array( $seen ) || $seen['due'] !== $first ) {
+			update_option( 'lifeboat_late', array( 'due' => $first, 'seen' => time() ), false );
+			return 0;
+		}
+		return time() - $seen['seen'] > 15 * MINUTE_IN_SECONDS ? $late : 0;
+	}
+
 	/** Last backup state: [status (ok|partial|failed|none), title, detail]. */
 	private static function last_backup_info() {
 		$last   = get_option( 'lifeboat_last_backup' );
@@ -191,6 +303,10 @@ class Lifeboat_Admin {
 			}
 			if ( ! empty( $last['where'] ) ) {
 				$bits[] = sprintf( __( 'stored on %s', 'lifeboat-backup' ), implode( ', ', (array) $last['where'] ) );
+			}
+			if ( ! empty( $last['missed'] ) ) {
+				/* translators: %s: number of items */
+				$bits[] = sprintf( _n( '%s item left out', '%s items left out', $last['missed'], 'lifeboat-backup' ), number_format_i18n( $last['missed'] ) );
 			}
 			$detail = implode( ' · ', $bits );
 		} elseif ( 'failed' === $status && ! empty( $last['message'] ) ) {
@@ -217,10 +333,19 @@ class Lifeboat_Admin {
 	/** Compact status for the brand header. */
 	private static function header_status() {
 		list( $status, , , $ago ) = self::last_backup_info();
+		$safe = self::protection()[0];
 		if ( Lifeboat_Vault::needs_password() ) {
 			$status = 'failed';
 			$text   = __( 'Backups paused', 'lifeboat-backup' );
 			$sub    = __( 'encryption password needed', 'lifeboat-backup' );
+		} elseif ( self::overdue() ) {
+			$status = 'failed';
+			$text   = __( 'Backups are not running', 'lifeboat-backup' );
+			$sub    = __( 'the schedule is overdue', 'lifeboat-backup' );
+		} elseif ( 'ok' === $status && 'ok' !== $safe ) {
+			$status = 'partial';
+			$text   = __( 'Needs attention', 'lifeboat-backup' );
+			$sub    = __( 'see the note below', 'lifeboat-backup' );
 		} elseif ( 'ok' === $status ) {
 			$text = __( 'Protected', 'lifeboat-backup' );
 			$sub  = sprintf( __( 'last backup %s ago', 'lifeboat-backup' ), $ago );
@@ -248,7 +373,7 @@ class Lifeboat_Admin {
 	}
 
 	public static function dashboard_widget() {
-		if ( current_user_can( self::CAP ) ) {
+		if ( current_user_can( self::cap() ) ) {
 			wp_add_dashboard_widget( 'lifeboat_status', __( 'Lifeboat Backup', 'lifeboat-backup' ), array( __CLASS__, 'render_dashboard_widget' ) );
 		}
 	}
@@ -275,7 +400,7 @@ class Lifeboat_Admin {
 
 
 	public static function render() {
-		if ( ! current_user_can( self::CAP ) ) {
+		if ( ! current_user_can( self::cap() ) ) {
 			wp_die( esc_html__( 'Sorry, you are not allowed to access this page.', 'lifeboat-backup' ) );
 		}
 		delete_transient( 'lifeboat_welcome' );
@@ -314,6 +439,7 @@ class Lifeboat_Admin {
 			'retry_at' => isset( $job['retry_at'] ) ? (int) $job['retry_at'] : 0,
 			'finished' => isset( $job['finished'] ) ? (int) $job['finished'] : 0,
 			'result'   => self::job_result( $job ),
+			'problems' => isset( $job['problems'] ) ? (int) $job['problems'] : 0,
 		);
 	}
 
@@ -362,7 +488,13 @@ class Lifeboat_Admin {
 	 */
 	public static function hub_backup_start() {
 		$job = Lifeboat_Runner::job();
+		if ( ! current_user_can( self::cap() ) ) {
+			return array( 'status' => 'failed', 'message' => __( 'Only a network administrator can make backups here.', 'lifeboat-backup' ) );
+		}
 		if ( Lifeboat_Runner::is_active( $job ) ) {
+			if ( 'backup' !== $job['type'] || ! in_array( 'db', $job['components'], true ) ) {
+				return array( 'status' => 'failed', 'message' => __( 'Lifeboat is busy with something else and can\'t save the database right now. Try again when it has finished.', 'lifeboat-backup' ) );
+			}
 			return array( 'status' => 'running', 'id' => $job['id'], 'percent' => (int) $job['percent'], 'message' => $job['message'] );
 		}
 		$job = Lifeboat_Runner::start( Lifeboat_Backup::create_job( 'ai-optimize', 'rush', array( 'db' ), array() ) );
@@ -375,7 +507,8 @@ class Lifeboat_Admin {
 	public static function hub_backup_status( $id ) {
 		$job = Lifeboat_Runner::job();
 		if ( ! is_array( $job ) || $job['id'] !== $id ) {
-			return array( 'status' => Lifeboat_History::get( $id ) ? 'done' : 'failed', 'id' => $id );
+			$e = Lifeboat_History::get( $id );
+			return array( 'status' => $e && in_array( 'db', $e['components'], true ) ? 'done' : 'failed', 'id' => $id );
 		}
 		// The open dashboard keeps the job moving on hosts that block loopback requests.
 		if ( Lifeboat_Runner::is_active( $job ) && $job['updated'] < time() - 12 && ( empty( $job['retry_at'] ) || $job['retry_at'] <= time() ) ) {
@@ -474,7 +607,7 @@ class Lifeboat_Admin {
 	}
 
 	private static function guard_post( $action ) {
-		if ( ! current_user_can( self::CAP ) ) {
+		if ( ! current_user_can( self::cap() ) ) {
 			wp_die( esc_html__( 'Not allowed.', 'lifeboat-backup' ), 403 );
 		}
 		check_admin_referer( $action );
@@ -489,7 +622,7 @@ class Lifeboat_Admin {
 
 	private static function guard_ajax() {
 		check_ajax_referer( 'lifeboat', 'nonce' );
-		if ( ! current_user_can( self::CAP ) ) {
+		if ( ! current_user_can( self::cap() ) ) {
 			wp_send_json_error( array( 'message' => __( 'Not allowed.', 'lifeboat-backup' ) ), 403 );
 		}
 	}
@@ -569,7 +702,7 @@ class Lifeboat_Admin {
 		if ( 0 !== strpos( $state, 'lifeboat.' ) ) {
 			return; // Not ours.
 		}
-		if ( ! current_user_can( self::CAP ) ) {
+		if ( ! current_user_can( self::cap() ) ) {
 			wp_die( esc_html__( 'Not allowed.', 'lifeboat-backup' ), 403 );
 		}
 		list( , $id, $nonce ) = array_pad( explode( '.', $state, 3 ), 3, '' );
@@ -764,22 +897,28 @@ class Lifeboat_Admin {
 			wp_send_json_error( array( 'message' => __( 'This backup is in use by the running job.', 'lifeboat-backup' ) ) );
 		}
 		$errors = array();
-		foreach ( (array) $e['remote'] as $d => $files ) {
+		$note   = '';
+		foreach ( $e['remote'] as $d => $files ) {
 			$dest = Lifeboat_Destination::get( $d );
 			if ( ! $dest || ! $dest->is_connected() ) {
+				/* translators: %s: cloud storage name */
+				$note = sprintf( __( 'Removed from the list. %s is not connected, so the copy there was left alone.', 'lifeboat-backup' ), $dest ? $dest->label() : $d );
+				unset( $e['remote'][ $d ] );
 				continue;
 			}
-			foreach ( $files as $rid ) {
-				try {
-					$dest->delete( $rid );
-				} catch ( Exception $ex ) {
-					$errors[] = $ex->getMessage();
-				}
+			$e['remote'][ $d ] = Lifeboat_Backup::delete_remote( $dest, (array) $files, $errors );
+			if ( ! $e['remote'][ $d ] ) {
+				unset( $e['remote'][ $d ] );
 			}
 		}
 		Lifeboat_Util::rrmdir( Lifeboat_History::local_dir( $id ) );
+		if ( $e['remote'] ) {
+			$e['local'] = false;
+			Lifeboat_History::put( $e ); // Still listed, so it can be tried again.
+			wp_send_json_error( array( 'message' => __( 'The copy on this server is gone, but the cloud copy could not be deleted. Try again later.', 'lifeboat-backup' ) . ' ' . implode( ' ', array_unique( $errors ) ) ) );
+		}
 		Lifeboat_History::remove( $id );
-		wp_send_json_success( array( 'message' => $errors ? implode( ' ', array_unique( $errors ) ) : __( 'Deleted.', 'lifeboat-backup' ) ) );
+		wp_send_json_success( array( 'message' => $note ? $note : __( 'Deleted.', 'lifeboat-backup' ), 'note' => (bool) $note ) );
 	}
 
 	/** Bytes per upload request: small enough for this server's PHP limits. */
@@ -848,7 +987,7 @@ class Lifeboat_Admin {
 		}
 		try {
 			$id = Lifeboat_Bundle::adopt( $part );
-		} catch ( RuntimeException $e ) {
+		} catch ( Throwable $e ) {
 			@unlink( $part ); // phpcs:ignore
 			wp_send_json_error( array( 'message' => $e->getMessage() ) );
 		}
@@ -874,20 +1013,19 @@ class Lifeboat_Admin {
 	public static function health() {
 		$out  = array();
 		$page = admin_url( 'admin.php?page=lifeboat' );
-		list( $status, $title, $detail ) = self::last_backup_info();
-		$last = get_option( 'lifeboat_last_backup' );
-		$old  = 'ok' === $status && ! empty( $last['time'] ) && $last['time'] < time() - 8 * DAY_IN_SECONDS;
+		list( $safe, $detail ) = self::protection();
 		$out[] = array(
 			'id'        => 'backup_recent',
-			'status'    => 'ok' === $status && ! $old ? 'pass' : ( 'partial' === $status || $old ? 'warn' : 'fail' ),
-			'severity'  => 'none' === $status || 'failed' === $status ? 'critical' : 'high',
-			'title'     => __( 'A recent backup exists', 'lifeboat-backup' ),
-			'detail'    => $old ? sprintf( __( 'The last good backup is %s old. Run one now and check the schedule.', 'lifeboat-backup' ), human_time_diff( $last['time'] ) ) : trim( $title . ( $detail ? '. ' . $detail : '' ) ),
+			'status'    => 'ok' === $safe ? 'pass' : $safe,
+			'severity'  => 'fail' === $safe ? 'critical' : 'high',
+			'title'     => __( 'A recent full backup exists', 'lifeboat-backup' ),
+			'bad_title' => 'fail' === $safe ? __( 'No usable full backup', 'lifeboat-backup' ) : __( 'The full backup needs attention', 'lifeboat-backup' ),
+			'detail'    => $detail,
 			'fix_url'   => $page,
 			'fix_label' => __( 'Back up now', 'lifeboat-backup' ),
 		);
 		if ( Lifeboat_Vault::needs_password() ) {
-			$out[] = array( 'id' => 'backup_password', 'status' => 'fail', 'severity' => 'critical', 'title' => __( 'Backups are not paused', 'lifeboat-backup' ), 'detail' => __( 'Backups are paused until the encryption password is entered on this site.', 'lifeboat-backup' ), 'fix_url' => $page );
+			$out[] = array( 'id' => 'backup_password', 'status' => 'fail', 'severity' => 'critical', 'title' => __( 'Backups are not paused', 'lifeboat-backup' ), 'bad_title' => __( 'Backups are paused', 'lifeboat-backup' ), 'detail' => __( 'Backups are paused until the encryption password is entered on this site.', 'lifeboat-backup' ), 'fix_url' => $page );
 		}
 		$connected = array();
 		foreach ( Lifeboat_Destination::registry() as $id => $d ) {
@@ -895,11 +1033,19 @@ class Lifeboat_Admin {
 				$connected[] = $d->label();
 			}
 		}
-		$out[] = array( 'id' => 'backup_offsite', 'status' => $connected ? 'pass' : 'fail', 'severity' => 'high', 'title' => __( 'Backups are stored off the server', 'lifeboat-backup' ), 'detail' => $connected ? sprintf( __( 'Copies go to %s.', 'lifeboat-backup' ), implode( ', ', $connected ) ) : __( 'Backups stay on this server only, so they are lost if the server is. Connect Google Drive or another cloud storage.', 'lifeboat-backup' ), 'fix_url' => admin_url( 'admin.php?page=lifeboat&tab=storage' ), 'fix_label' => __( 'Connect storage', 'lifeboat-backup' ) );
+		$out[] = array( 'id' => 'backup_offsite', 'status' => $connected ? 'pass' : 'fail', 'severity' => 'high', 'title' => __( 'Backups are stored off the server', 'lifeboat-backup' ), 'bad_title' => __( 'Backups are only on this server', 'lifeboat-backup' ), 'detail' => $connected ? sprintf( __( 'Copies go to %s.', 'lifeboat-backup' ), implode( ', ', $connected ) ) : __( 'Backups stay on this server only, so they are lost if the server is. Connect Google Drive or another cloud storage.', 'lifeboat-backup' ), 'fix_url' => admin_url( 'admin.php?page=lifeboat&tab=storage' ), 'fix_label' => __( 'Connect storage', 'lifeboat-backup' ) );
 		$scheduled = (bool) wp_next_scheduled( Lifeboat_Scheduler::FULL ) || (bool) wp_next_scheduled( Lifeboat_Scheduler::DB );
-		$out[]     = array( 'id' => 'backup_schedule', 'status' => $scheduled ? 'pass' : 'warn', 'severity' => 'high', 'title' => __( 'Backups run automatically', 'lifeboat-backup' ), 'detail' => $scheduled ? __( 'Automatic backups are scheduled.', 'lifeboat-backup' ) : __( 'No automatic backup is scheduled, so backups only happen when someone remembers.', 'lifeboat-backup' ), 'fix_url' => admin_url( 'admin.php?page=lifeboat&tab=schedule' ), 'fix_label' => __( 'Set a schedule', 'lifeboat-backup' ) );
+		$late      = self::overdue();
+		/* translators: %s: time */
+		$late_text = $late ? sprintf( __( 'A scheduled backup is %s late: the site\'s background tasks (WP-Cron) are not running. Ask your host to open wp-cron.php every few minutes, or look for a plugin or firewall rule that blocks it.', 'lifeboat-backup' ), human_time_diff( time() - $late ) ) : '';
+		$out[]     = array( 'id' => 'backup_schedule', 'status' => $late ? 'fail' : ( $scheduled ? 'pass' : 'warn' ), 'severity' => $late ? 'critical' : 'high', 'title' => __( 'Backups run automatically', 'lifeboat-backup' ), 'bad_title' => $late ? __( 'Automatic backups have stopped', 'lifeboat-backup' ) : __( 'Backups are not automatic', 'lifeboat-backup' ), 'detail' => $late ? $late_text : ( $scheduled ? __( 'Automatic backups are scheduled.', 'lifeboat-backup' ) : __( 'No automatic backup is scheduled, so backups only happen when someone remembers.', 'lifeboat-backup' ) ), 'fix_url' => admin_url( 'admin.php?page=lifeboat&tab=schedule' ), 'fix_label' => __( 'Set a schedule', 'lifeboat-backup' ) );
+		$job = Lifeboat_Runner::job();
+		if ( Lifeboat_Runner::is_active( $job ) && $job['updated'] < time() - HOUR_IN_SECONDS ) {
+			/* translators: %s: time */
+			$out[] = array( 'id' => 'backup_stuck', 'status' => 'fail', 'severity' => 'critical', 'title' => __( 'No backup is stuck', 'lifeboat-backup' ), 'bad_title' => __( 'A backup is stuck', 'lifeboat-backup' ), 'detail' => sprintf( __( 'Nothing has happened for %s. Open Lifeboat: the backup goes on while its page is open, or can be stopped there.', 'lifeboat-backup' ), human_time_diff( $job['updated'] ) ), 'fix_url' => $page );
+		}
 		if ( Lifeboat_Runner::loopback_blocked() ) {
-			$out[] = array( 'id' => 'backup_loopback', 'status' => 'warn', 'severity' => 'medium', 'title' => __( 'Backups can run at full speed', 'lifeboat-backup' ), 'detail' => __( 'A firewall or bot check (such as Cloudflare\'s) blocks the site\'s requests to itself, so long backups run slower. Allow the server\'s own requests to wp-admin/admin-ajax.php.', 'lifeboat-backup' ), 'fix_url' => $page );
+			$out[] = array( 'id' => 'backup_loopback', 'status' => 'warn', 'severity' => 'medium', 'title' => __( 'Backups can run at full speed', 'lifeboat-backup' ), 'bad_title' => __( 'Backups run slowly', 'lifeboat-backup' ), 'detail' => __( 'A firewall or bot check (such as Cloudflare\'s) blocks the site\'s requests to itself, so long backups run slower. Allow the server\'s own requests to wp-admin/admin-ajax.php.', 'lifeboat-backup' ), 'fix_url' => $page );
 		}
 		return $out;
 	}
@@ -918,7 +1064,7 @@ class Lifeboat_Admin {
 			'value' => 'none' === $status ? __( 'None', 'lifeboat-backup' ) : $ago,
 			'label' => 'none' === $status ? __( 'no backup yet', 'lifeboat-backup' ) : ( 'failed' === $status ? __( 'since a failed backup', 'lifeboat-backup' ) : __( 'since last backup', 'lifeboat-backup' ) ),
 			'sub'   => ( 'none' === $status ? '' : $where ) . ( $next ? ( 'none' === $status ? '' : ' · ' ) . sprintf( __( 'next %s', 'lifeboat-backup' ), wp_date( 'D H:i', $next ) ) : '' ),
-			'tone'  => Lifeboat_Vault::needs_password() || in_array( $status, array( 'failed', 'none' ), true ) ? 'bad' : ( 'partial' === $status ? 'warn' : 'ok' ),
+			'tone'  => self::overdue() || 'fail' === self::protection()[0] ? 'bad' : ( 'ok' === self::protection()[0] ? 'ok' : 'warn' ),
 			'url'   => self::url(),
 		);
 		if ( ! empty( $last['time'] ) ) {

@@ -1059,7 +1059,18 @@ class Lifeboat_Admin {
 		$full  = wp_next_scheduled( Lifeboat_Scheduler::FULL );
 		$next  = $next && $full ? min( $next, $full ) : ( $next ? $next : $full );
 		$out   = array( 'tiles' => array(), 'activity' => array(), 'charts' => array(), 'jobs' => array() );
+		$lines = array(
+			'none'    => __( 'No backup yet.', 'lifeboat-backup' ),
+			/* translators: 1: time, e.g. "6 hours", 2: where, e.g. "Google Drive" */
+			'ok'      => sprintf( __( 'Backed up %1$s ago to %2$s.', 'lifeboat-backup' ), $ago, $where ),
+			/* translators: %s: time, e.g. "6 hours" */
+			'partial' => sprintf( __( 'The backup %s ago reached only some places.', 'lifeboat-backup' ), $ago ),
+			/* translators: %s: time, e.g. "6 hours" */
+			'failed'  => sprintf( __( 'The last backup failed, %s ago.', 'lifeboat-backup' ), $ago ),
+		);
 		$out['tiles'][] = array(
+			/* translators: %s: day and time of the next backup */
+			'line'  => $lines[ $status ] . ( $next ? ' ' . sprintf( __( 'Next one: %s.', 'lifeboat-backup' ), wp_date( 'D H:i', $next ) ) : '' ),
 			'area'  => __( 'Backups', 'lifeboat-backup' ),
 			'value' => 'none' === $status ? __( 'None', 'lifeboat-backup' ) : $ago,
 			'label' => 'none' === $status ? __( 'no backup yet', 'lifeboat-backup' ) : ( 'failed' === $status ? __( 'since a failed backup', 'lifeboat-backup' ) : __( 'since last backup', 'lifeboat-backup' ) ),

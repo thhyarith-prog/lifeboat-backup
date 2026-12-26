@@ -7,7 +7,7 @@
  * Keep this file identical in every Prasat Digital plugin.
  *
  * @package Prasat_Hub
- * @version 1.1.0
+ * @version 1.2.0
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -40,7 +40,7 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 	final class Prasat_Hub {
 
 		const SLUG    = 'prasat-digital';
-		const VERSION = '1.1.0';
+		const VERSION = '1.2.0';
 		const CAP     = 'manage_options';
 		const SITE    = 'https://www.prasatdigital.com';
 		const PLUGINS = 'https://www.prasatdigital.com/plugins';
@@ -248,6 +248,17 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 				'items'   => $items,
 				'missing' => self::missing_products(),
 			);
+			// "Job 2 of 4": the urgent jobs since the last time none was left, so finished ones still count.
+			$urgent = array();
+			foreach ( $items as $it ) {
+				if ( in_array( $it['status'], array( 'fail', 'warn' ), true ) && in_array( $it['severity'], array( 'critical', 'high' ), true ) ) {
+					$urgent[] = $it['id'];
+				}
+			}
+			$before           = get_option( self::CHECK_OPTION );
+			$round            = is_array( $before ) && ! empty( $before['round'] ) && ! empty( $before['urgent'] ) ? array_intersect( (array) $before['round'], array_column( $items, 'id' ) ) : array();
+			$result['urgent'] = $urgent;
+			$result['round']  = array_values( array_unique( array_merge( $round, $urgent ) ) );
 			update_option( self::CHECK_OPTION, $result, false );
 			do_action( 'prasat_site_check_done', $result );
 			return $result;
@@ -826,7 +837,7 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 					'before'
 				);
 				wp_add_inline_script( 'prasat-hub-ui', self::check_js() );
-				wp_add_inline_style( 'prasat-hub-ui', '.pd-products{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;margin-bottom:16px}.pd-product{display:flex;flex-direction:column;gap:10px;margin:0}.pd-product__head{display:flex;gap:12px;align-items:center}.pd-product__icon{flex:none;width:44px;height:44px;border-radius:10px;background:var(--pd-grad);color:#fff;display:grid;place-items:center}.pd-product__icon.is-off{background:var(--pd-soft);color:var(--pd-muted)}.pd-product__icon--img,.pd-product__icon--img.is-off{background:none;overflow:hidden;box-shadow:0 2px 6px rgba(12,29,63,.18)}.pd-product__icon img{width:44px;height:44px;display:block}.pd-product__icon.is-off img{filter:grayscale(1);opacity:.55}.pd-story{text-align:center;padding-top:22px;padding-bottom:22px}.pd-story__motto{font-size:17px;font-style:italic;color:var(--pd-ink);margin:0 0 6px}.pd-story__by{margin:0;color:var(--pd-muted)}.pd-story__by b{color:var(--pd-ink)}.pd-app .pd-product h2{margin:0}.pd-product__tag{font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--pd-muted)}.pd-product p{margin:0;color:var(--pd-text);flex:1}.pd-product .pd-actions{justify-content:space-between}.pd-support{display:flex;flex-wrap:wrap;gap:8px}' . self::check_css() );
+				wp_add_inline_style( 'prasat-hub-ui', self::check_css() );
 			}
 		}
 
@@ -845,7 +856,7 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 					}
 				}
 				if ( ! $data ) {
-					$out['tiles'][] = array( 'area' => $areas[ $id ], 'value' => '—', 'label' => $p['name'], 'sub' => is_plugin_active( $p['file'] ) ? 'Update to see its numbers here' : 'Not installed on this site', 'tone' => 'muted', 'url' => is_plugin_active( $p['file'] ) ? admin_url( 'admin.php?page=' . $p['page'] ) : self::plugin_url( $id ) );
+					$out['tiles'][] = array( 'area' => $areas[ $id ], 'value' => '—', 'plugin' => $id, 'label' => '', 'sub' => is_plugin_active( $p['file'] ) ? 'Update it to see its numbers here.' : 'Not installed on this site', 'tone' => 'muted', 'url' => is_plugin_active( $p['file'] ) ? admin_url( 'admin.php?page=' . $p['page'] ) : self::plugin_url( $id ) );
 					continue;
 				}
 				foreach ( array( 'tiles', 'activity', 'charts', 'jobs' ) as $k ) {
@@ -868,53 +879,45 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 		}
 
 		private static function check_css() {
-			return '.pd-dash{display:grid;gap:16px;margin-bottom:16px}.pd-dash__row{display:grid;gap:16px;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}'
-				. '.pd-dash__row--wide{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}.pd-dash__row--2{grid-template-columns:repeat(2,minmax(0,1fr))}.pd-dash__col{display:grid;gap:16px;align-content:start}'
-				. '.pd-app .pd-dash .pd-card{margin:0}.pd-dash h2{margin:0}'
-				. '.pd-health{display:flex;align-items:center;gap:24px}.pd-health__body{flex:1;display:grid;gap:10px}'
-				. '.pd-check__ring{--p:0;--c:var(--pd-muted);flex:none;width:124px;height:124px;border-radius:50%;background:conic-gradient(var(--c) calc(var(--p)*1%),#F1F0EE 0);display:grid;place-items:center;align-content:center;position:relative}'
-				. '.pd-check__ring[hidden]{display:none}.pd-health>.pd-loader{margin:0;justify-content:center;width:124px}.pd-check__ring::before{content:"";position:absolute;inset:11px;border-radius:50%;background:#fff}.pd-check__ring>span{position:relative}'
-				. '.pd-check__grade{font-size:38px;font-weight:700;line-height:1;color:var(--pd-ink)}.pd-check__num{font-size:12px;color:var(--pd-muted)}'
-				. '.pd-check--good .pd-check__ring{--c:var(--pd-ok)}.pd-check--warn .pd-check__ring{--c:var(--pd-warn)}.pd-check--bad .pd-check__ring{--c:var(--pd-bad)}'
-				. '.pd-check__status{color:var(--pd-muted);margin:0}.pd-sev{display:flex;gap:8px;flex-wrap:wrap}.pd-sev span{font-size:12px;font-weight:600;padding:4px 10px;border-radius:6px}'
-				. '.pd-sev .s-critical{background:var(--pd-bad-bg);color:var(--pd-bad)}.pd-sev .s-high{background:var(--pd-warn-bg);color:var(--pd-warn)}.pd-sev .s-medium{background:var(--pd-indigo-soft);color:var(--pd-indigo-dark)}.pd-sev .s-low{background:var(--pd-soft);color:var(--pd-text)}.pd-sev .s-pass{background:var(--pd-ok-bg);color:var(--pd-ok)}'
-				. '.pd-ai{background:var(--pd-navy);color:#fff;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:10px}.pd-ai h2{color:#fff;font-size:18px}.pd-ai__head{display:flex;align-items:center;justify-content:space-between;gap:8px}'
-				. '.pd-ai__tag{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:3px 9px;border-radius:6px;background:#fff;color:var(--pd-navy)}.pd-ai p{margin:0;color:#CBD5E1;line-height:1.5}.pd-app .pd-ai a,.pd-app .pd-ai a:hover{color:#fff}.pd-app .pd-ai :is(a,button,input):focus-visible{outline:2px solid #A5B4FC;outline-offset:3px}.pd-ai__nums{display:flex;gap:18px}.pd-ai__nums b{display:block;font-size:26px}.pd-ai__nums span{font-size:12px;color:#CBD5E1}'
-				. '.pd-ai-btn{margin-top:4px;align-self:flex-start;min-height:52px;padding:0 24px 0 18px;border:0;border-radius:999px;background:#fff;color:var(--pd-navy);font-size:16px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:12px;cursor:pointer;box-shadow:0 10px 22px -12px rgba(45,212,191,.7);transition:transform .15s ease,box-shadow .2s ease,background-color .2s ease}'
-				. '.pd-ai-btn:hover{transform:translateY(-1px);box-shadow:0 14px 26px -12px rgba(45,212,191,.85)}.pd-ai-btn:active{transform:scale(.98)}.pd-app .pd-ai .pd-ai-btn:focus-visible{outline:3px solid #fff;border-radius:999px}.pd-ai-btn svg{flex:none}.pd-ai__note{font-size:13px;color:#E0E7FF}.pd-ai__note[hidden]{display:none}'
-				. '.pd-ai-btn__temple rect{transition:transform .25s ease}.pd-ai-btn__temple rect:nth-child(2){transition-delay:.03s}.pd-ai-btn__temple rect:nth-child(3){transition-delay:.06s}.pd-ai-btn__temple rect:nth-child(4){transition-delay:.09s}'
-				. '.pd-ai-btn:hover .pd-ai-btn__temple rect:nth-child(1){transform:translateY(-2px)}.pd-ai-btn:hover .pd-ai-btn__temple rect:nth-child(2){transform:translateY(-1.3px)}.pd-ai-btn:hover .pd-ai-btn__temple rect:nth-child(3){transform:translateY(-.6px)}'
-				. '.pd-app .pd-ai-btn[aria-busy=true]::before{display:none!important}.pd-ai-btn[aria-busy=true]{cursor:progress;pointer-events:none}'
-				. '.pd-ai-btn[aria-busy=true] .pd-ai-btn__temple rect{opacity:.15;animation:pd-ai-build 1.6s ease-in-out infinite}.pd-ai-btn[aria-busy=true] .pd-ai-btn__temple rect:nth-child(3){animation-delay:.2s}.pd-ai-btn[aria-busy=true] .pd-ai-btn__temple rect:nth-child(2){animation-delay:.4s}.pd-ai-btn[aria-busy=true] .pd-ai-btn__temple rect:nth-child(1){animation-delay:.6s}'
-				. '@keyframes pd-ai-build{0%{opacity:.15;transform:translateY(3px)}25%,70%{opacity:1;transform:none}100%{opacity:.15}}'
-				. '.pd-ai-btn__ok{display:none}.pd-ai-btn[data-state=done]{background:#2DD4BF}.pd-ai-btn[data-state=done] .pd-ai-btn__temple{display:none}.pd-ai-btn[data-state=done] .pd-ai-btn__ok{display:block}'
-				. '.pd-tiles{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}.pd-tile{display:grid;gap:5px;align-content:start;background:#fff;border:1px solid var(--pd-line);border-radius:12px;padding:14px 16px;color:var(--pd-ink);text-decoration:none}'
-				. 'a.pd-tile:hover{border-color:var(--pd-line-strong)}a.pd-tile:focus-visible{outline:2px solid var(--pd-indigo);outline-offset:2px}.pd-tile__area{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--pd-muted)}'
-				. '.pd-tile__dot{width:8px;height:8px;border-radius:50%;background:var(--pd-line-strong)}.t-ok .pd-tile__dot{background:var(--pd-ok)}.t-warn .pd-tile__dot{background:var(--pd-warn)}.t-bad .pd-tile__dot{background:var(--pd-bad)}'
-				. '.pd-tile__value{font-size:24px;font-weight:700;letter-spacing:-.01em}.t-muted .pd-tile__value{color:var(--pd-muted)}.pd-app a.pd-tile,.pd-app a.pd-tile:hover{color:var(--pd-ink)}.pd-tile__label{font-size:12px;font-weight:600}.pd-tile__sub{font-size:12px;color:var(--pd-muted);line-height:1.4}'
-				. '.pd-card__head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:8px}.pd-card__head h2{font-size:16px}.pd-card__head span{font-size:13px;color:var(--pd-muted)}'
-				. '.pd-fix__list,.pd-feed{margin:0;list-style:none}.pd-check__row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:12px;align-items:start;padding:11px 0;border-top:1px solid #F1F0EE;margin:0}'
-				. '.pd-check__row .pd-tick{margin-top:2px}.pd-check__row .pd-tick--bad{background:var(--pd-bad)}.pd-check__row .pd-tick--warn{background:var(--pd-warn)}.pd-check__row .pd-tick--info{background:var(--pd-indigo)}'
-				. '.pd-check__title{display:block;font-weight:600;color:var(--pd-ink)}.pd-check__detail{display:block;color:var(--pd-muted);font-size:12px;margin-top:2px}.pd-check__meta{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}'
-				. '.pd-fix__more{margin-top:8px}.pd-check__results{margin-top:8px}.pd-check__results[hidden]{display:none}.pd-check__group h3{margin:14px 0 2px;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--pd-muted)}.pd-check__passed summary{cursor:pointer;color:var(--pd-muted);font-weight:600;padding:8px 0}.pd-check__good{color:var(--pd-ok);font-weight:600;margin:6px 0}'
-				. '.pd-job{display:grid;gap:8px}.pd-job .pd-loader{margin:0}.pd-feed li{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid #F1F0EE;margin:0;font-size:13px}.pd-feed time{font-size:12px;color:var(--pd-muted);white-space:nowrap}'
+			return 'body.pd-body{background:#F3F6FC}.prasat-hub{--pd-sub:#3B4A6B;--pd-hair:#D5DDEC;color:var(--pd-sub);font-size:15px;line-height:1.55}.pd-app.prasat-hub :is(h1,h2,h3,strong){color:var(--pd-navy)}.pd-app.prasat-hub a:not(.button){color:#3730A3}'
+				. '.pd-app.prasat-hub :is(a,button,summary):focus-visible{outline:3px solid #6366F1;outline-offset:3px;border-radius:6px}.pd-app.prasat-hub .button{min-height:44px;font-size:14px;border-radius:10px}'
+				// Header: the mark, the name and the plugins.
+				. '.pd-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 32px;margin:18px 0 0}.pd-top__id{display:flex;align-items:center;gap:12px;color:var(--pd-navy);font-size:19px;font-weight:700;letter-spacing:-.01em}.pd-top__id svg{fill:var(--pd-navy);flex:none}'
+				. '.pd-top nav{display:flex;flex-wrap:wrap;gap:4px;margin:0 -12px}.pd-app.prasat-hub .pd-top nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;color:var(--pd-navy);font-size:14px;text-decoration:none;border-bottom:3px solid transparent}.pd-app.prasat-hub .pd-top nav a:hover{border-color:#A5B4FC}.pd-app.prasat-hub .pd-top nav a[aria-current]{font-weight:700;border-color:#4338CA}'
+				// The one answer, and the one job beside it.
+				. '.pd-one{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:36px clamp(28px,4vw,64px);align-items:center;margin:clamp(24px,3.4vw,44px) 0 clamp(32px,4vw,52px)}.pd-one__say{display:flex;flex-direction:column;align-items:flex-start;gap:22px;min-width:0}'
+				. '.pd-app.prasat-hub h1{margin:0;padding:0;font-size:clamp(34px,4.3vw,58px);line-height:1.06;font-weight:700;letter-spacing:-.035em;text-wrap:balance}.pd-one__need{color:#4338CA}.pd-one__sub{margin:0;max-width:46ch;font-size:17px}'
+				. '.pd-ai{display:flex;flex-direction:column;align-items:flex-start;gap:12px;width:100%}.pd-ai__go{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px}.pd-ai__tag{font-size:13px;font-weight:600;color:var(--pd-sub)}.pd-ai:has(.pd-ai__keyline:not([hidden])) .pd-ai__tag{display:none}'
+				. '.pd-ai-btn{min-height:54px;padding:0 28px;border:0;border-radius:999px;background:linear-gradient(90deg,#1B74A9 0%,#2B3FE0 32%,#8A2BE2 66%,#D12A6E 100%);color:#fff;font:600 17px var(--pd-font);display:inline-flex;align-items:center;justify-content:center;gap:12px;cursor:pointer;transition:filter .15s ease}.pd-ai-btn:hover{filter:brightness(1.1)}.pd-app.prasat-hub .pd-ai-btn:focus-visible{border-radius:999px}.pd-ai-btn svg{flex:none;fill:#fff}'
+				. '.pd-ai-btn[aria-busy=true]{cursor:progress}.pd-app .pd-ai-btn[aria-busy=true]::before{margin-right:0}.pd-ai-btn[aria-busy=true] svg{display:none}'
+				. '.pd-ai__note{width:100%;max-width:460px;box-sizing:border-box;background:#fff;border:1px solid var(--pd-hair);border-radius:14px;padding:16px 18px}.pd-ai__note p,.pd-ai__keyline,.pd-ai__msg{margin:0;font-size:14px}.pd-ai__msg:empty{display:none}.pd-ai__msg{color:var(--pd-navy);font-weight:600}'
+				. '.pd-ai__key{display:grid;gap:6px;margin-top:12px}.pd-ai__key label{font-size:14px;font-weight:600;color:var(--pd-navy)}.pd-ai__key span{display:flex;gap:8px}.pd-app .pd-ai__key input{flex:1;min-width:0;min-height:44px;border-radius:10px}.pd-ai__remove{background:none;border:0;padding:6px 0;color:#3730A3;text-decoration:underline;cursor:pointer;font:inherit}'
+				. '.pd-step{box-sizing:border-box;min-width:0;min-height:380px;display:flex;flex-direction:column;gap:18px;padding:clamp(22px,3vw,36px);border-radius:20px;background:var(--pd-navy);color:#fff}.pd-step__top{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;min-height:80px}.pd-step__place{padding-top:6px;font-weight:600;color:#B8C7EA}'
+				. '.pd-step__mark{flex:none;width:96px;height:80px}.pd-step__mark rect{fill:#33477A;transition:fill .3s ease}.pd-step__mark rect.is-lit{fill:#5EEAD4}.pd-step .pd-loader{margin:0}.pd-step .pd-loader .pd-t{fill:#5EEAD4}'
+				. '.pd-step__text{display:flex;flex-direction:column;gap:12px}.pd-app.prasat-hub .pd-step h2{margin:0;color:#fff;font-size:clamp(23px,2.3vw,30px);line-height:1.2;letter-spacing:-.015em;text-wrap:balance;overflow-wrap:anywhere}.pd-step__text p{margin:0;overflow-wrap:anywhere}.pd-step__why{font-size:17px;color:#D7E0F5}.pd-step__by{color:#B8C7EA}.pd-step__note{color:#5EEAD4;font-weight:600}.pd-step__note.is-open{color:#FCD34D}.pd-step__text p:empty{display:none}'
+				. '.pd-step__do{margin-top:auto;display:flex;flex-wrap:wrap;gap:12px}.pd-app.prasat-hub .pd-step .button{min-height:48px;padding:0 22px;font-size:16px;background:var(--pd-navy);border-color:#5B6F9E;color:#fff}.pd-app.prasat-hub .pd-step .button:hover{background:#1E3158}.pd-app.prasat-hub .pd-step .pd-step__go{background:#5EEAD4;border-color:#5EEAD4;color:var(--pd-navy);font-weight:700}.pd-app.prasat-hub .pd-step .pd-step__go:hover{background:#99F6E4;border-color:#99F6E4;color:var(--pd-navy)}.pd-app.prasat-hub .pd-step :is(a,button):focus-visible{outline-color:#A5B4FC;border-radius:10px}'
+				// How each part is doing.
+				. '.prasat-hub .notice{margin:0 0 12px}.pd-parts{margin:32px 0 36px}.pd-parts__head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;margin-bottom:18px}.pd-app.prasat-hub .pd-parts__head h2{margin:0;font-size:20px;font-weight:700}.pd-parts__score{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px}.pd-check__status{margin:0}'
+				. '.pd-parts__grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:24px 28px}.pd-part{display:flex;flex-direction:column;gap:6px;min-width:0;border-top:3px solid var(--pd-navy);padding-top:14px}.pd-part.t-bad{border-color:var(--pd-bad)}.pd-part.t-warn{border-color:var(--pd-warn)}.pd-part.t-muted{border-color:#A9B5CC}'
+				. '.pd-app.prasat-hub .pd-part h3{margin:0;font-size:16px;font-weight:700}.pd-part p{margin:0;font-size:15px}.pd-part a{margin-top:auto;min-height:44px;display:inline-flex;align-items:center;font-weight:600}.pd-jobs{display:grid;gap:16px;margin:0 0 32px}.pd-app .pd-job{margin:0;display:grid;gap:8px}.pd-job .pd-loader{margin:0}'
+				// The details, folded away until somebody wants them.
+				. '.pd-more{border-top:1px solid var(--pd-hair)}.pd-more:last-of-type{border-bottom:1px solid var(--pd-hair)}.pd-more>summary{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;min-height:60px;cursor:pointer;list-style:none;font-size:17px;font-weight:700;color:var(--pd-navy)}.pd-more>summary::-webkit-details-marker{display:none}.pd-more>summary::before{content:"";flex:none;width:8px;height:8px;margin:0 4px 0 2px;border:solid #4338CA;border-width:0 2.5px 2.5px 0;transform:rotate(-45deg);transition:transform .15s ease}.pd-more[open]>summary::before{transform:rotate(45deg)}.pd-more>summary span{font-size:14px;font-weight:400;color:var(--pd-sub)}.pd-more__body{padding:4px 0 28px}'
+				. '.pd-app .pd-card__head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px;margin-bottom:10px}.pd-app .pd-card__head :is(h2,h3){margin:0;font-size:16px;font-weight:700;letter-spacing:0;text-transform:none;color:var(--pd-navy)}.pd-card__head span{font-size:14px;color:var(--pd-sub)}'
+				. '.pd-fix__list,.pd-feed{margin:0;padding:0;list-style:none}.pd-check__row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--pd-hair);margin:0}.pd-check__row .pd-tick{margin-top:3px}.pd-tick--info{background:var(--pd-indigo)}'
+				. '.pd-check__title{display:block;font-weight:600;color:var(--pd-navy)}.pd-check__detail{display:block;font-size:14px;margin-top:2px;overflow-wrap:anywhere}.pd-check__meta{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.pd-check__meta .pd-badge{font-size:12px}.pd-app.prasat-hub .pd-check__group h3{margin:20px 0 8px;font-size:15px;font-weight:700;letter-spacing:0;text-transform:none}.pd-check__group:first-child h3{margin-top:4px}.pd-check__passed summary{cursor:pointer;font-weight:600;color:var(--pd-navy);padding:12px 0}'
+				. '.pd-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.pd-app .pd-facts .pd-card{margin:0;border-color:var(--pd-hair)}.pd-facts__wide,.pd-facts>.pd-card:first-of-type:nth-last-of-type(2){grid-column:1/-1}.pd-facts p{margin:0}.pd-feed li{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--pd-hair);margin:0;overflow-wrap:anywhere}.pd-feed li:first-child{border-top:0}.pd-feed time{font-size:14px;white-space:nowrap}'
 				. '.pd-feed__dot{width:8px;height:8px;border-radius:50%;background:var(--pd-indigo)}.f-ok .pd-feed__dot{background:var(--pd-ok)}.f-warn .pd-feed__dot{background:var(--pd-warn)}.f-bad .pd-feed__dot{background:var(--pd-bad)}'
-				. '.pd-chart__bars{height:120px;display:flex;align-items:flex-end;gap:12px;border-bottom:1px solid var(--pd-line)}.pd-chart__bars span{flex:1;min-height:2px;border-radius:6px 6px 0 0;background:#C7D2FE}.pd-chart__bars span:last-child{background:var(--pd-indigo)}.c-bad .pd-chart__bars span{background:#FECACA}.c-bad .pd-chart__bars span:last-child{background:var(--pd-bad)}'
-				. '.pd-chart__days{display:flex;justify-content:space-between;font-size:12px;color:var(--pd-muted);margin-top:6px}'
-				. '.pd-mini{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}.pd-mini__item{display:grid;gap:8px;background:#fff;border:1px solid var(--pd-line);border-radius:12px;padding:14px 16px}.pd-mini__top{display:flex;align-items:center;gap:10px}.pd-mini__top img{width:34px;height:34px;border-radius:9px;flex:none}.pd-mini__top img.is-off{filter:grayscale(1);opacity:.55}'
-				. '.pd-mini__name{display:block;font-weight:700;color:var(--pd-ink)}.pd-mini__ver{display:block;font-size:12px;color:var(--pd-muted)}.pd-mini__foot{display:flex;align-items:center;justify-content:space-between;gap:8px}'
-				. '@media (max-width:1100px){.pd-dash__row,.pd-dash__row--wide,.pd-dash__row--2{grid-template-columns:minmax(0,1fr)}}@media (max-width:600px){.pd-health{flex-direction:column;text-align:center}.pd-app .pd-health h2{justify-content:center;text-align:center;margin-left:0}.pd-sev{justify-content:center}.pd-check__row{grid-template-columns:20px minmax(0,1fr)}.pd-check__row .button{grid-column:2;justify-self:start}}'
-				. '.pd-ai__note p,.pd-ai__keyline,.pd-ai__msg{margin:0;font-size:13px;color:#E0E7FF}.pd-ai__msg:empty,.pd-ai__keyline[hidden],.pd-ai__note[hidden]{display:none}'
-				. '.pd-ai__key{display:grid;gap:6px;margin-top:8px}.pd-ai__key label{font-size:12px;font-weight:600;color:#fff}.pd-ai__key span{display:flex;gap:8px}.pd-ai__key input{flex:1;min-width:0;border-radius:8px;border:1px solid #64748B;padding:6px 10px}.pd-ai__remove{background:none;border:0;padding:0;color:#fff;text-decoration:underline;cursor:pointer;font:inherit}'
-				. '.pd-plan__meta{font-size:12px}.pd-plan__summary{font-size:15px;line-height:1.55;color:var(--pd-ink);margin:0 0 6px}.pd-plan__summary:empty{display:none}'
-				. '.pd-fixed{background:var(--pd-ok-bg);border-radius:12px;padding:14px 16px;margin:0 0 14px}.pd-app .pd-fixed h3{margin:0 0 4px;font-size:14px;color:var(--pd-ink)}.pd-fixed__note{margin:0 0 6px;font-size:13px;color:var(--pd-text)}.pd-fixed__note:empty{display:none}.pd-fixed[hidden]{display:none}.pd-fixed__list{margin:0;list-style:none}.pd-fixed__row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;margin:0;border-top:1px solid rgba(12,29,63,.08)}.pd-fixed__row:first-child{border-top:0}.pd-fixed__did{display:block;color:var(--pd-ink);font-weight:600}.pd-fixed__when{display:block;font-size:12px;color:var(--pd-muted)}.pd-fixed__row.is-undone .pd-fixed__did{font-weight:400;color:var(--pd-muted);text-decoration:line-through}.pd-plan__busy:empty{display:none}.pd-plan__busy .pd-loader{margin:10px 0}'
-				. '.pd-plan__steps{margin:0;list-style:none;counter-reset:pd-step}.pd-plan__steps li{counter-increment:pd-step;display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px 0;border-top:1px solid #F1F0EE;margin:0}'
-				. '.pd-plan__steps li::before{content:counter(pd-step);width:26px;height:26px;border-radius:50%;background:var(--pd-navy);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700}'
-				. '.pd-plan__title{display:block;font-weight:700;color:var(--pd-ink)}.pd-plan__why,.pd-plan__how{display:block;font-size:13px;margin-top:3px;color:var(--pd-text)}.pd-plan__why{color:var(--pd-muted)}.pd-plan__tags{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}'
-				. '@media (max-width:600px){.pd-plan__steps li{grid-template-columns:28px minmax(0,1fr)}.pd-plan__steps li .button{grid-column:2;justify-self:start}}'
-				. '.pd-ask{max-width:520px;width:calc(100% - 32px);border:0;border-radius:14px;padding:22px;color:var(--pd-text);box-shadow:0 24px 60px rgba(12,29,63,.35)}.pd-ask::backdrop{background:rgba(12,29,63,.55)}.pd-app .pd-ask h2{margin:0 0 8px;font-size:18px}.pd-ask p{margin:0 0 10px;line-height:1.5}.pd-ask ul{margin:0 0 14px;padding:0;list-style:none}.pd-ask li{display:flex;gap:10px;margin:0;padding:8px 0;border-top:1px solid #F1F0EE;color:var(--pd-ink);font-weight:600}.pd-ask .pd-actions{gap:8px}'
-				. 'html[lang^="km"] :is(.pd-ai__tag,.pd-tile__area,.pd-check__group h3){letter-spacing:0;text-transform:none;font-size:12px;line-height:1.6}'
-				. '@media (prefers-reduced-motion:reduce){.pd-ai-btn,.pd-ai-btn__temple rect{transition:none;animation:none!important}.pd-ai-btn[aria-busy=true] .pd-ai-btn__temple rect{opacity:.6}}';
+				. '.pd-chart__bars{height:120px;display:flex;align-items:flex-end;gap:12px;border-bottom:1px solid var(--pd-hair)}.pd-chart__bars span{flex:1;min-height:2px;border-radius:6px 6px 0 0;background:#C7D2FE}.pd-chart__bars span:last-child{background:var(--pd-indigo)}.c-bad .pd-chart__bars span{background:#FECACA}.c-bad .pd-chart__bars span:last-child{background:var(--pd-bad)}.pd-chart__days{display:flex;gap:12px;font-size:13px;margin-top:6px}.pd-chart__days span{flex:1;min-width:0;text-align:center}'
+				. '.pd-foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px 32px;margin:28px 0 12px;font-size:14px}.pd-foot p{margin:0;max-width:62ch}.pd-foot ul{display:flex;flex-wrap:wrap;gap:0 20px;margin:0;padding:0;list-style:none}.pd-foot li{margin:0}.pd-foot a{display:inline-flex;align-items:center;min-height:32px}'
+				// Smart AI plan, what it fixed, and the question it asks first.
+				. '.pd-app .pd-plan{margin:0 0 36px;border-color:var(--pd-hair);border-radius:20px;padding:clamp(18px,2.4vw,28px)}.pd-plan__summary{font-size:16px;color:var(--pd-navy);margin:0 0 8px}.pd-plan__summary:empty,.pd-plan__busy:empty,.pd-fixed__note:empty{display:none}.pd-plan__busy .pd-loader{margin:10px 0}'
+				. '.pd-fixed{background:var(--pd-ok-bg);border-radius:12px;padding:14px 16px;margin:0 0 14px}.pd-app.prasat-hub .pd-fixed h3{margin:0 0 4px;font-size:15px;font-weight:700;letter-spacing:0;text-transform:none}.pd-fixed__note{margin:0 0 6px;font-size:14px}.pd-fixed__list{margin:0;padding:0;list-style:none}.pd-fixed__row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;margin:0;border-top:1px solid rgba(12,29,63,.1)}.pd-fixed__row:first-child{border-top:0}.pd-fixed__did{display:block;color:var(--pd-navy);font-weight:600;overflow-wrap:anywhere}.pd-fixed__when{display:block;font-size:14px}.pd-fixed__row.is-undone .pd-fixed__did{font-weight:400;color:var(--pd-sub);text-decoration:line-through}'
+				. '.pd-plan__steps{margin:0;padding:0;list-style:none;counter-reset:pd-step}.pd-plan__steps li{counter-increment:pd-step;display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:12px;align-items:start;padding:14px 0;border-top:1px solid var(--pd-hair);margin:0}.pd-plan__steps li::before{content:counter(pd-step);width:26px;height:26px;border-radius:50%;background:var(--pd-navy);color:#fff;display:grid;place-items:center;font-size:13px;font-weight:700}'
+				. '.pd-plan__title{display:block;font-weight:700;color:var(--pd-navy)}.pd-plan__why,.pd-plan__how{display:block;margin-top:3px}.pd-plan__how{color:var(--pd-navy)}.pd-plan__tags{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}'
+				. '.pd-ask{box-sizing:border-box;max-width:520px;width:calc(100% - 32px);border:0;border-radius:20px;padding:24px;color:var(--pd-sub);box-shadow:0 24px 60px rgba(12,29,63,.35)}.pd-ask::backdrop{background:rgba(12,29,63,.55)}.pd-app .pd-ask h2{margin:0 0 8px;font-size:20px}.pd-ask p{margin:0 0 10px}.pd-ask ul{margin:0 0 16px;padding:0;list-style:none}.pd-ask li{display:flex;gap:10px;align-items:flex-start;margin:0;padding:9px 0;border-top:1px solid var(--pd-hair);color:var(--pd-navy);font-weight:600}.pd-ask li .pd-tick{margin-top:3px}'
+				. '@media (max-width:782px){.pd-top nav{margin:0 -8px}.pd-app.prasat-hub .pd-top nav a{padding:0 8px}.pd-facts{grid-template-columns:minmax(0,1fr)}}@media (max-width:600px){.pd-step{min-height:0}.pd-check__row,.pd-plan__steps li{grid-template-columns:20px minmax(0,1fr)}.pd-plan__steps li{grid-template-columns:28px minmax(0,1fr)}.pd-check__row .button,.pd-plan__steps li .button{grid-column:2;justify-self:start}.pd-chart__bars,.pd-chart__days{gap:6px}.pd-ai-btn{width:100%}.pd-ai__go{width:100%}}'
+				. 'html[lang^="km"] .pd-app.prasat-hub h1{letter-spacing:0;line-height:1.35}'
+				. '@media (forced-colors:active){.pd-step{border:1px solid CanvasText}.pd-step__mark rect{fill:Canvas;stroke:CanvasText}.pd-step__mark rect.is-lit{fill:Highlight}}';
 		}
 
 		/** The dashboard's behaviour; builds every node with textContent, so findings can't inject markup. */
@@ -922,41 +925,58 @@ if ( ! class_exists( 'Prasat_Hub', false ) ) {
 			return <<<'JS'
 (function(){var C=window.PrasatCheck,card=document.getElementById('pd-site-check');
 document.querySelectorAll('.pd-job[data-pct]').forEach(function(j){if(!window.PrasatUI)return;var l=PrasatUI.loader('fill',{label:j.getAttribute('data-title')});l.set(+j.getAttribute('data-pct'),j.getAttribute('data-text'));j.insertBefore(l.el,j.querySelector('.pd-job__bar'));});
+function store(area,k,v){try{if(v===undefined)return area==='local'?localStorage.getItem(k):sessionStorage.getItem(k);var s=area==='local'?localStorage:sessionStorage;if(v===null)s.removeItem(k);else s.setItem(k,v);}catch(e){}return null;}
+document.querySelectorAll('.pd-more[id]').forEach(function(d){if(store('local',d.id)==='1')d.open=true;d.addEventListener('toggle',function(){store('local',d.id,d.open?'1':null);});});
 if(!C||!card)return;
-var run=card.querySelector('.pd-check__run'),status=card.querySelector('.pd-check__status'),ring=card.querySelector('.pd-check__ring'),sev=card.querySelector('.pd-sev');
-var fix=document.getElementById('pd-fix'),list=fix?fix.querySelector('.pd-fix__list'):null,more=fix?fix.querySelector('.pd-fix__more'):null,out=fix?fix.querySelector('.pd-check__results'):null,count=fix?fix.querySelector('.pd-fix__count'):null;
-var aiFix=document.querySelector('[data-ai="todo"]'),aiLab=document.querySelector('[data-ai="todo-label"]');
-function things(n){return n+(n===1?' thing':' things')+' to do';}
-var SEV={critical:'Critical',high:'High',medium:'Medium',low:'Low'},AREA={wordpress:'WordPress',bastion:'Security',lifeboat:'Backups',slipstream:'Speed',compass:'Search (SEO)',featherweight:'Images'};
+function q(s){return document.querySelector(s);}
+var need=q('.pd-one__need'),sub=q('.pd-one__sub'),status=q('.pd-check__status'),run=q('.pd-check__run'),out=q('.pd-check__results'),count=q('.pd-more__count');
+var place=q('.pd-step__place'),mark=q('.pd-step__mark'),note1=q('.pd-step__note'),title=q('.pd-step__title'),why=q('.pd-step__why'),by=q('.pd-step__by'),go=q('.pd-step__go'),goLabel=go.querySelector('.pd-step__label'),goNew=go.querySelector('.screen-reader-text'),later=q('.pd-step__later'),check1=q('.pd-step__check');
+var SEV={critical:'Critical',high:'High',medium:'Medium',low:'Low'},WORDS=['No','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten'];
 function el(t,c,txt){var e=document.createElement(t);if(c)e.className=c;if(txt!=null)e.textContent=txt;return e;}
-var moreText='';
+function word(n){return WORDS[n]||String(n);}
 function ago(ts){var s=Math.round(Date.now()/1000-ts);if(s<90)return 'just now';if(s<5400)return Math.round(s/60)+' minutes ago';if(s<129600)return Math.round(s/3600)+' hours ago';return Math.round(s/86400)+' days ago';}
+function name(it){return (C.names&&C.names[it.plugin])||it.plugin;}
+function big(it){return it.severity==='critical'||it.severity==='high';}
+function split(r){var todo=r.items.filter(function(i){return i.status==='fail'||i.status==='warn';});return {todo:todo,now:todo.filter(big),wait:todo.filter(function(i){return !big(i);}),passed:r.items.filter(function(i){return i.status==='pass';})};}
+function link(a,url){a.href=url;var out=a.host!==location.host;if(out){a.target='_blank';a.rel='noopener';}else{a.removeAttribute('target');a.removeAttribute('rel');}return out;}
 function row(it){var li=el('li','pd-check__row'),tick=el('span','pd-tick'+(it.status==='fail'?' pd-tick--bad':it.status==='warn'?' pd-tick--warn':it.status==='info'?' pd-tick--info':''),it.status==='pass'?'✓':(it.status==='info'?'i':'!'));tick.setAttribute('aria-hidden','true');
 var body=el('div');body.appendChild(el('span','pd-check__title',it.title));if(it.detail)body.appendChild(el('span','pd-check__detail',it.detail));
-if(it.status!=='pass'&&it.status!=='info'){var meta=el('span','pd-check__meta');meta.appendChild(el('span','pd-badge'+(it.severity==='critical'||it.severity==='high'?' pd-badge--bad':' pd-badge--warn'),SEV[it.severity]||''));meta.appendChild(el('span','pd-badge',(C.names&&C.names[it.plugin])||it.plugin));body.appendChild(meta);}
-li.appendChild(tick);li.appendChild(body);if(it.fix_url&&it.status!=='pass'){var a=el('a','button',it.fix_label||'Fix');a.href=it.fix_url;a.appendChild(el('span','screen-reader-text',': '+it.title));if(a.host!==location.host){a.target='_blank';a.rel='noopener';}li.appendChild(a);}return li;}
-function show(r){if(!r||!r.items)return;var tone=r.score>=75?'good':r.score>=50?'warn':'bad';card.classList.remove('pd-check--good','pd-check--warn','pd-check--bad');card.classList.add('pd-check--'+tone);
-ring.style.setProperty('--p',r.score);ring.querySelector('.pd-check__grade').textContent=r.grade;ring.querySelector('.pd-check__num').textContent=r.score+'/100';ring.setAttribute('aria-label','Website score '+r.score+' out of 100, grade '+r.grade);
-run.textContent='Check again';var todo=r.items.filter(function(i){return i.status==='fail'||i.status==='warn';}),passed=r.items.filter(function(i){return i.status==='pass';});
-status.textContent='Checked '+ago(r.time)+' · '+(todo.length?things(todo.length):'nothing to do');
-if(sev){sev.textContent='';var n={critical:0,high:0,medium:0,low:0};todo.forEach(function(i){n[i.severity]=(n[i.severity]||0)+1;});['critical','high','medium','low'].forEach(function(k){if(n[k])sev.appendChild(el('span','s-'+k,n[k]+' '+k));});sev.appendChild(el('span','s-pass',passed.length+' passed'));}
-if(aiFix)aiFix.textContent=String(todo.length);if(aiLab)aiLab.textContent=todo.length===1?'thing to optimize':'things to optimize';
-if(!list)return;list.textContent='';if(count)count.textContent=todo.length?todo.length+' to do':'';
-if(!todo.length)list.appendChild(el('li','pd-check__good','Everything checked is in good shape.'));
-todo.slice(0,5).forEach(function(i){list.appendChild(row(i));});
-out.textContent='';out.hidden=true;
-var rest=todo.slice(5),groups={},keys=[];rest.forEach(function(i){if(!groups[i.plugin]){groups[i.plugin]=[];keys.push(i.plugin);}groups[i.plugin].push(i);});
-keys.forEach(function(k){var g=el('div','pd-check__group');g.appendChild(el('h3',null,AREA[k]||k));var ul=el('ul','pd-fix__list');groups[k].forEach(function(i){ul.appendChild(row(i));});g.appendChild(ul);out.appendChild(g);});
-if(r.missing&&r.missing.length){var g2=el('div','pd-check__group');g2.appendChild(el('h3',null,'Not covered yet'));var ul2=el('ul','pd-fix__list');r.missing.forEach(function(m){ul2.appendChild(row({status:'info',severity:'low',plugin:m.id,title:m.name,detail:m.desc,fix_url:m.url||'https://www.prasatdigital.com/plugins',fix_label:'Learn more'}));});g2.appendChild(ul2);out.appendChild(g2);}
-if(passed.length){var d=el('details','pd-check__passed');d.appendChild(el('summary',null,passed.length+' checks passed'));var ul3=el('ul','pd-fix__list');passed.forEach(function(i){ul3.appendChild(row(i));});d.appendChild(ul3);out.appendChild(d);}
-if(more){var hasMore=out.childNodes.length>0;more.hidden=!hasMore;more.setAttribute('aria-expanded','false');moreText=rest.length?'Show '+rest.length+' more and passed checks':'Show passed checks';more.textContent=moreText;}}
-if(more)more.addEventListener('click',function(){var open=out.hidden;out.hidden=!open;more.setAttribute('aria-expanded',open?'true':'false');more.textContent=open?'Show less':moreText;});
-run.addEventListener('click',function(){run.setAttribute('aria-busy','true');status.textContent='Checking your website…';
-var L=window.PrasatUI?PrasatUI.loader('build',{size:'lg'}):null;if(L){ring.hidden=true;ring.parentNode.insertBefore(L.el,ring);}
-var b=new FormData();b.append('action','prasat_site_check');b.append('nonce',C.nonce);
-fetch(C.ajax,{method:'POST',credentials:'same-origin',body:b}).then(function(r){return r.json();}).then(function(j){if(!j||!j.success)throw 0;C.last=j.data;show(j.data);}).catch(function(){status.textContent='The check could not finish. Please reload and try again.';}).then(function(){if(L){L.el.remove();ring.hidden=false;}run.removeAttribute('aria-busy');});});
+if(it.status!=='pass'&&it.status!=='info'){var meta=el('span','pd-check__meta');meta.appendChild(el('span','pd-badge'+(big(it)?' pd-badge--bad':' pd-badge--warn'),SEV[it.severity]||''));meta.appendChild(el('span','pd-badge',name(it)));body.appendChild(meta);}
+li.appendChild(tick);li.appendChild(body);if(it.fix_url&&it.status!=='pass'){var a=el('a','button',it.fix_label||'Fix');a.appendChild(el('span','screen-reader-text',': '+it.title+(link(a,it.fix_url)?' (opens in a new tab)':'')));if(it.status!=='info')a.addEventListener('click',function(){went(it);});li.appendChild(a);}return li;}
+var jobs=[],at=0,done=0,total=0,urgent=false;
+/* One job at a time: the urgent ones first; the small ones only when nothing urgent is left. */
+function step(){var it=jobs[at];mark.hidden=false;var lit=total?Math.max(done?1:0,Math.floor(4*done/total)):4;mark.querySelectorAll('rect').forEach(function(t,i){t.classList.toggle('is-lit',i>=4-lit);});mark.setAttribute('aria-label',total?done+' of '+total+' urgent jobs done':'No urgent jobs');
+go.hidden=!it||!it.fix_url;later.hidden=jobs.length<2;check1.hidden=!!(it&&it.fix_url);
+if(!it){place.textContent='All done';title.textContent=C.last.items.length?'Everything checked is in good shape':'Nothing was checked';why.textContent='Prasat looked at '+C.last.items.length+' things and found nothing to do.';by.textContent='';check1.textContent='Check again';return;}
+place.textContent=urgent?'Job '+(done+at+1)+' of '+total:'Small job '+(at+1)+' of '+jobs.length;
+title.textContent=it.title;why.textContent=it.detail;by.textContent='Found by '+name(it)+(it.auto?' · AI can do this one for you':'');
+if(it.fix_url){goLabel.textContent=it.fix_label&&it.fix_label!=='Fix'?it.fix_label:'Fix this';goNew.textContent=link(go,it.fix_url)?' (opens in a new tab)':'';}else check1.textContent='I did this, check again';}
+function show(r){if(!r||!r.items)return;var s=split(r),n=s.now.length,w=s.wait.length,auto=s.todo.filter(function(i){return i.auto;}).length,keep=jobs[at]&&jobs[at].id;
+urgent=n>0;jobs=urgent?s.now:s.wait;total=Math.max(n,(r.round||[]).length);done=total-n;at=0;jobs.forEach(function(j,i){if(j.id===keep)at=i;});
+need.textContent=n?word(n)+(n===1?' thing needs you.':' things need you.'):(w?'Nothing urgent.':'Nothing needs you.');
+var t=[];if(w)t.push(n?word(w)+' smaller '+(w===1?'thing':'things')+' can wait.':word(w)+' small '+(w===1?'thing is':'things are')+' left, when you have time.');
+if(auto)t.push('AI can fix '+(auto===s.todo.length?(auto===1?'it':'all '+auto):auto+' of the '+s.todo.length)+' for you now: '+(C.backup?'it makes a backup first, and you can undo each change.':'you see the list first, and you can undo each change.'));else if(s.todo.length)t.push('AI can write you a step-by-step plan.');
+if(!t.length)t.push('Come back any time, or check again after you change something.');sub.textContent=t.join(' ');
+run.hidden=false;run.textContent='Check again';status.textContent='';status.appendChild(document.createTextNode('Score '));status.appendChild(el('strong',null,r.score+' of 100'));status.appendChild(document.createTextNode(', checked '+ago(r.time)));
+step();out.parentNode.hidden=false;if(count)count.textContent=(s.todo.length?s.todo.length+' to do, ':'')+s.passed.length+' passed';out.textContent='';
+function group(h,list){if(!list.length)return;var g=el('div','pd-check__group');g.appendChild(el('h3',null,h));var ul=el('ul','pd-fix__list');list.forEach(function(i){ul.appendChild(row(i));});g.appendChild(ul);out.appendChild(g);}
+group('Needs you',s.now);group(n?'Can wait':'Small things',s.wait);
+group('Not covered yet',(r.missing||[]).map(function(m){return {status:'info',severity:'low',plugin:m.id,title:m.name,detail:m.desc,fix_url:m.url||'https://www.prasatdigital.com/plugins',fix_label:'Learn more'};}));
+if(s.passed.length){var d=el('details','pd-check__passed');d.appendChild(el('summary',null,s.passed.length+(s.passed.length===1?' check passed':' checks passed')));var ul=el('ul','pd-fix__list');s.passed.forEach(function(i){ul.appendChild(row(i));});d.appendChild(ul);out.appendChild(d);}}
+later.addEventListener('click',function(){at=(at+1)%jobs.length;note1.textContent='';step();});
+/* Which job was opened, so coming back to this page checks it by itself. */
+function went(it){store('session','prasatWent',JSON.stringify({id:it.id,title:it.title}));}
+go.addEventListener('click',function(){if(jobs[at])went(jobs[at]);});
+function back(){var w=store('session','prasatWent');if(!w||!C.last||run.getAttribute('aria-busy')==='true'||(ai&&ai.getAttribute('aria-busy')==='true'))return;store('session','prasatWent',null);try{w=JSON.parse(w);}catch(e){return;}if(w&&w.id)check(w);}
+function check(w){if(run.getAttribute('aria-busy')==='true')return;[run,check1].forEach(function(b){b.setAttribute('aria-busy','true');});note1.textContent='';var was=place.textContent;place.textContent=w?'Checking whether that is done…':'Checking your website…';
+var L=window.PrasatUI?PrasatUI.loader('build',{size:'lg'}):null;if(L){mark.hidden=true;mark.parentNode.insertBefore(L.el,mark);}
+return post('prasat_site_check',{}).then(function(j){if(L)L.el.remove();mark.hidden=false;[run,check1].forEach(function(b){b.removeAttribute('aria-busy');});var had=document.activeElement===check1;
+if(!j||!j.success||!j.data||!j.data.items){place.textContent=was;note1.className='pd-step__note is-open';note1.textContent='The check could not finish. Please reload the page and try again.';return;}
+C.last=j.data;show(j.data);var it=w&&findItem(w.id),open=it&&(it.status==='fail'||it.status==='warn');note1.className='pd-step__note'+(open?' is-open':'');note1.textContent=w?(open?'Not finished yet.':'✓ Done: '+(it?it.title:w.title)):'';
+if(open){jobs.forEach(function(x,i){if(x.id===w.id)at=i;});step();}if(had&&check1.hidden)(go.hidden?later:go).focus();});}
+run.addEventListener('click',function(){check();});check1.addEventListener('click',function(){check(jobs[at]);});
+var ai=q('.pd-ai-btn'),note=document.getElementById('pd-ai-note'),msg=q('.pd-ai__msg'),keyline=q('.pd-ai__keyline'),kf=q('.pd-ai__key'),plan=document.getElementById('pd-ai-plan');
 if(C.last)show(C.last);
-var ai=document.querySelector('.pd-ai-btn'),note=document.getElementById('pd-ai-note'),msg=document.querySelector('.pd-ai__msg'),keyline=document.querySelector('.pd-ai__keyline'),kf=document.querySelector('.pd-ai__key'),plan=document.getElementById('pd-ai-plan');
 var ERR={no_key:'Add your Premium key first.',invalid_premium_key:'That Premium key was not accepted. Check it and save it again.',bad_key_format:'That does not look like a Premium key.',busy:'Smart AI Optimize is busy right now. Please try again in a minute.',relay_not_configured:'Smart AI Optimize is not switched on yet.',relay_key_invalid:'Smart AI Optimize is not switched on yet.',refused:'The AI could not make a plan for this report.',unreachable:'Could not reach Smart AI Optimize. Please try again shortly.',already_running:'Smart AI Optimize is already working, maybe in another tab. Please wait a few minutes.',backup_required:'A fresh backup is needed first. Click "Optimize with AI" again.'};
 var EFF={quick:'Under 5 min',medium:'Under 30 min',involved:'Takes longer'},RISK={safe:['Safe','pd-badge--ok'],'backup-first':['Back up first','pd-badge--warn'],expert:['Ask a developer','pd-badge--bad']};
 function post(a,extra){var b=new FormData();b.append('action',a);b.append('nonce',C.nonce);for(var k in extra)b.append(k,extra[k]);return fetch(C.ajax,{method:'POST',credentials:'same-origin',body:b}).then(function(r){return r.json();}).catch(function(){return {success:false,data:{code:'unreachable'}};});}
@@ -974,7 +994,7 @@ var b=el('div');b.appendChild(el('span','pd-fixed__did',e.did||e.title));b.appen
 if(e.undoable&&!e.undone){var u=el('button','button pd-fixed__undo','Undo');u.type='button';u.setAttribute('aria-label','Undo: '+(e.did||e.title));u.addEventListener('click',function(){undo(e.key,u);});li.appendChild(u);}ul.appendChild(li);});}
 function undo(key,btn){if(btn.getAttribute('aria-busy')==='true')return;btn.setAttribute('aria-busy','true');post('prasat_ai_fix',{stage:'undo',key:key}).then(function(j){var d=j&&j.data||{};if(j&&j.success){C.fixes=d.fixes;if(d.check){C.last=d.check;show(d.check);}renderFixes(d.fixes);say('Change undone.');var h=document.getElementById('pd-fixed-t');if(h)h.focus();}else{btn.removeAttribute('aria-busy');say(d.message||ERR[d.code]||'Could not undo that change.');}});}
 function stage(t,sub){label(t);var b=plan.querySelector('.pd-plan__busy');b.textContent='';if(window.PrasatUI){var L=PrasatUI.loader('glow',{text:sub});b.appendChild(L.el);}else b.textContent=sub;}
-function optimize(){if(ai.getAttribute('aria-busy')==='true')return;clearTimeout(doneT);ai.removeAttribute('data-state');ai.setAttribute('aria-busy','true');say('');plan.hidden=false;plan.querySelector('.pd-plan__summary').textContent='';plan.querySelector('.pd-plan__steps').textContent='';plan.querySelector('.pd-plan__meta').textContent='';if(fixed)fixed.querySelector('.pd-fixed__note').textContent='';
+function optimize(){if(ai.getAttribute('aria-busy')==='true')return;clearTimeout(doneT);ai.setAttribute('aria-busy','true');say('');plan.hidden=false;plan.querySelector('.pd-plan__summary').textContent='';plan.querySelector('.pd-plan__steps').textContent='';plan.querySelector('.pd-plan__meta').textContent='';if(fixed)fixed.querySelector('.pd-fixed__note').textContent='';
 plan.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'nearest'});
 stage('Checking…','Looking at your website first…');
 post('prasat_site_check',{}).then(function(j){var d=j&&j.data;if(!j||!j.success||!d||!d.items){return stopped('The check could not finish, so nothing was changed. Please try again.');}C.last=d;show(d);
@@ -997,12 +1017,13 @@ renderFixes(C.fixes,'The backup did not finish'+(d.message?' ('+d.message+')':''
 function applyFixes(first){stage('Fixing…','Making the fixes that are safe to make…');post('prasat_ai_fix',{stage:'apply'}).then(function(j){var d=j&&j.data||{};if(j&&j.success){C.fixes=d.fixes;if(d.check){C.last=d.check;show(d.check);}
 var t=d.applied?((first||'Lifeboat backed up your database first.')+(d.check.score>d.before?' Score '+d.before+' → '+d.check.score+'.':(d.check.score===79||d.check.score===49?' The score stays at '+d.check.score+' until the '+(d.check.score===49?'critical':'high-priority')+' points are done.':''))+' Each change can be undone.'):'Nothing could be fixed automatically this time.';renderFixes(d.fixes,t);}else if(d.code==='unreachable'){renderFixes(C.fixes);return stopped('The connection was lost, so some changes may have been made. Reload this page to see them.');}else renderFixes(C.fixes,(ERR[d.code]||'The fixes could not run.')+' Nothing was changed.');makePlan();});}
 function makePlan(){stage('Writing your plan…','The AI is writing a plan for what is left…');var busy=plan.querySelector('.pd-plan__busy');
-post('prasat_ai_optimize',{}).then(function(j){var d=j&&j.data||{};if(d.check){C.last=d.check;show(d.check);}if(j&&j.success){C.plan=d.plan;renderPlan(d.plan);say('Done.');ai.setAttribute('data-state','done');label('Done');doneT=setTimeout(function(){ai.removeAttribute('data-state');label('Optimize with AI');},2400);}else{label('Optimize with AI');busy.textContent='';if(C.plan)renderPlan(C.plan);else if(!C.fixes||!C.fixes.length)plan.hidden=true;say(ERR[d.code]||'Smart AI Optimize could not finish. Please try again.');if(d.code==='invalid_premium_key'||d.code==='no_key'){note.hidden=false;}}}).then(function(){ai.removeAttribute('aria-busy');});}
+post('prasat_ai_optimize',{}).then(function(j){var d=j&&j.data||{};if(d.check){C.last=d.check;show(d.check);}if(j&&j.success){C.plan=d.plan;renderPlan(d.plan);say('Done. Your plan is below.');label('Done');doneT=setTimeout(function(){label('Optimize with AI');},2400);}else{label('Optimize with AI');busy.textContent='';if(C.plan)renderPlan(C.plan);else if(!C.fixes||!C.fixes.length)plan.hidden=true;say(ERR[d.code]||'Smart AI Optimize could not finish. Please try again.');if(d.code==='invalid_premium_key'||d.code==='no_key'){note.hidden=false;}}}).then(function(){ai.removeAttribute('aria-busy');});}
 if(ai)ai.addEventListener('click',function(){if(C.ai){optimize();return;}note.hidden=false;var inp=document.getElementById('pd-ai-key');if(inp)inp.focus();});
 if(kf)kf.addEventListener('submit',function(e){e.preventDefault();var inp=document.getElementById('pd-ai-key'),btn=kf.querySelector('button');btn.setAttribute('aria-busy','true');post('prasat_ai_key',{key:inp.value}).then(function(j){if(j&&j.success){C.ai=true;inp.value='';note.hidden=true;keyline.hidden=false;say('Key saved. Click "Optimize with AI".');ai.focus();}else{say(ERR[j&&j.data&&j.data.code]||'Could not save the key.');}}).then(function(){btn.removeAttribute('aria-busy');});});
 var rm=document.querySelector('.pd-ai__remove');if(rm)rm.addEventListener('click',function(){post('prasat_ai_key',{key:''}).then(function(j){if(j&&j.success){C.ai=false;C.plan=null;keyline.hidden=true;if(plan&&!(C.fixes&&C.fixes.length))plan.hidden=true;else if(plan){plan.querySelector('.pd-plan__summary').textContent='';plan.querySelector('.pd-plan__steps').textContent='';plan.querySelector('.pd-plan__meta').textContent='';}say('Premium key removed. You can still undo changes.');ai.focus();}});});
 if(C.plan)renderPlan(C.plan);
 if(C.fixes&&C.fixes.length)renderFixes(C.fixes);
+back();window.addEventListener('pageshow',function(e){if(e.persisted)back();});document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')back();});
 })();
 JS;
 		}
@@ -1015,64 +1036,48 @@ JS;
 				require_once ABSPATH . 'wp-admin/includes/plugin.php';
 			}
 			$installed = get_plugins();
-			$assets    = self::assets_url();
-			$active_n  = 0;
-			foreach ( self::catalog() as $p ) {
-				$active_n += is_plugin_active( $p['file'] ) ? 1 : 0;
+			$dash      = self::collect_dashboard();
+			$last      = get_option( self::CHECK_OPTION );
+			$checked   = is_array( $last ) && ! empty( $last['items'] );
+			$new_tab   = '<span class="screen-reader-text"> (opens in a new tab)</span>';
+			$lines     = array();
+			$extra     = array();
+			foreach ( $dash['tiles'] as $t ) {
+				if ( ! isset( $lines[ $t['plugin'] ] ) ) {
+					$lines[ $t['plugin'] ] = $t; // A plugin's first tile is its main one.
+				} else {
+					$extra[] = $t;
+				}
+			}
+			$days = array();
+			for ( $i = 6; $i >= 0; $i-- ) {
+				$days[] = 0 === $i ? 'Today' : wp_date( 'D', time() - $i * DAY_IN_SECONDS );
 			}
 			?>
 			<div class="wrap pd-app prasat-hub">
-				<header class="pd-brand">
-					<div class="pd-brand__id">
-						<span class="pd-brand__mark<?php echo $assets ? ' pd-brand__mark--icon' : ''; ?>" aria-hidden="true">
-							<?php if ( $assets ) : ?><img src="<?php echo esc_url( self::icon_url( 'prasat' ) ); ?>" alt="" width="48" height="48"><?php endif; ?>
-						</span>
-						<div><h1>Prasat Digital</h1><p class="pd-brand__tag">WordPress plugins</p></div>
-					</div>
-					<div class="pd-brand__side">
-						<a class="pd-brand__status" href="<?php echo esc_url( admin_url( 'plugins.php' ) ); ?>"><span class="pd-dot" aria-hidden="true"></span><?php echo esc_html( sprintf( '%d of %d active', $active_n, count( self::catalog() ) ) ); ?></a>
-						<a class="pd-credit" href="<?php echo esc_url( self::SITE ); ?>" target="_blank" rel="noopener noreferrer"><?php if ( $assets ) : ?><img src="<?php echo esc_url( $assets . 'img/prasat-mark-white.svg' ); ?>" alt="" width="20" height="20"><?php endif; ?><span><b>prasatdigital.com</b><span class="screen-reader-text"> (opens in a new tab)</span></span></a>
-					</div>
+				<header class="pd-top">
+					<div class="pd-top__id"><svg width="34" height="28" viewBox="8 7 48 40" aria-hidden="true" focusable="false"><rect x="25" y="9" width="14" height="6"/><rect x="20" y="18" width="24" height="6"/><rect x="15" y="27" width="34" height="6"/><rect x="10" y="36" width="44" height="6"/></svg><span>Prasat Digital</span></div>
+					<nav aria-label="Prasat plugins">
+						<a href="<?php echo esc_url( admin_url( 'admin.php?page=' . self::SLUG ) ); ?>" aria-current="page">Overview</a>
+						<?php foreach ( self::catalog() as $p ) : ?>
+							<?php if ( is_plugin_active( $p['file'] ) ) : ?><a href="<?php echo esc_url( admin_url( 'admin.php?page=' . $p['page'] ) ); ?>"><?php echo esc_html( strtok( $p['name'], ' ' ) ); ?></a><?php endif; ?>
+						<?php endforeach; ?>
+					</nav>
 				</header>
-				<hr class="wp-header-end">
-
-				<?php
-				$dash  = self::collect_dashboard();
-				$last  = get_option( self::CHECK_OPTION );
-				$todo  = 0;
-				if ( is_array( $last ) && ! empty( $last['items'] ) ) {
-					foreach ( $last['items'] as $it ) {
-						$todo += in_array( $it['status'], array( 'fail', 'warn' ), true ) ? 1 : 0;
-					}
-				}
-				$days = array();
-				for ( $i = 6; $i >= 0; $i-- ) {
-					$days[] = 0 === $i ? 'Today' : wp_date( 'D', time() - $i * DAY_IN_SECONDS );
-				}
-				?>
-				<div class="pd-dash">
-					<div class="pd-dash__row">
-						<section class="pd-card pd-check pd-health" id="pd-site-check" aria-labelledby="pd-check-t">
-							<div class="pd-check__ring" role="img" aria-label="Website not checked yet" style="--p:0"><span class="pd-check__grade">?</span><span class="pd-check__num"></span></div>
-							<div class="pd-health__body">
-								<h2 id="pd-check-t">Website health</h2>
-								<p class="pd-check__status" role="status" aria-live="polite">One click checks security, backups, speed, search, images and WordPress itself.</p>
-								<div class="pd-sev"></div>
-								<div><button type="button" class="button button-primary button-hero pd-check__run">Check my website</button></div>
+				<div class="pd-one">
+					<div class="pd-one__say">
+						<h1>Your site is running. <span class="pd-one__need"><?php echo $checked ? '' : 'Let&rsquo;s see what it needs.'; ?></span></h1>
+						<p class="pd-one__sub"><?php echo $checked ? '' : 'Start with a check. It only looks: nothing on your site is changed.'; ?></p>
+						<div class="pd-ai">
+							<div class="pd-ai__go">
+								<button type="button" class="pd-ai-btn">
+									<svg width="26" height="22" viewBox="0 0 26 22" aria-hidden="true" focusable="false"><path d="M14 4c.7 5.4 2.7 7.4 8 8-5.3.6-7.3 2.6-8 8-.7-5.4-2.7-7.4-8-8 5.3-.6 7.3-2.6 8-8z"/><path d="M5 1c.3 2.2 1 2.9 3.2 3.2C6 4.5 5.3 5.2 5 7.4 4.7 5.2 4 4.5 1.8 4.2 4 3.9 4.7 3.2 5 1z"/></svg>
+									<span class="pd-ai-btn__label">Optimize with AI</span>
+								</button>
+								<span class="pd-ai__tag">Part of Prasat Premium</span>
 							</div>
-						</section>
-
-						<section class="pd-ai" aria-labelledby="pd-ai-t">
-							<div class="pd-ai__head"><h2 id="pd-ai-t">Smart AI Optimize</h2><span class="pd-ai__tag">Premium</span></div>
-							<p id="pd-ai-desc"><?php echo self::backup_provider() ? 'Backs up first, fixes what is safe to fix, then guides you through the rest. You see the list before anything changes.' : 'Fixes what is safe to fix, then guides you through the rest. No backup plugin is active, so only changes you can undo are made, and you see the list first.'; ?></p>
-							<div class="pd-ai__nums"><div><b data-ai="todo"><?php echo is_array( $last ) ? (int) $todo : '?'; ?></b><span data-ai="todo-label"><?php echo is_array( $last ) ? ( 1 === $todo ? 'thing to optimize' : 'things to optimize' ) : 'not checked yet'; ?></span></div><div><b>1</b><span>click</span></div></div>
-							<button type="button" class="pd-ai-btn" aria-describedby="pd-ai-desc">
-								<svg class="pd-ai-btn__temple" width="30" height="25" viewBox="8 7 48 40" aria-hidden="true" focusable="false"><defs><linearGradient id="pd-ai-temple-g" x1="0" y1="9" x2="0" y2="42" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2DD4BF"/><stop offset="1" stop-color="#4F46E5"/></linearGradient></defs><g fill="url(#pd-ai-temple-g)"><rect x="25" y="9" width="14" height="6" rx=".6"/><rect x="20" y="18" width="24" height="6" rx=".6"/><rect x="15" y="27" width="34" height="6" rx=".6"/><rect x="10" y="36" width="44" height="6" rx=".6"/></g></svg>
-								<svg class="pd-ai-btn__ok" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
-								<span class="pd-ai-btn__label">Optimize with AI</span>
-							</button>
 							<div class="pd-ai__note" id="pd-ai-note" tabindex="-1" hidden>
-								<p>Smart AI Optimize is part of Prasat Premium. Add your Premium key to turn it on. <a href="<?php echo esc_url( self::SITE ); ?>" target="_blank" rel="noopener">Get Premium</a></p>
+								<p>Smart AI Optimize is part of Prasat Premium. Add your Premium key to turn it on. <a href="<?php echo esc_url( self::SITE ); ?>" target="_blank" rel="noopener">Get Premium<?php echo $new_tab; // phpcs:ignore ?></a></p>
 								<form class="pd-ai__key">
 									<label for="pd-ai-key">Premium key</label>
 									<span><input type="password" id="pd-ai-key" autocomplete="off" spellcheck="false" required minlength="16"><button type="submit" class="button">Save key</button></span>
@@ -1080,129 +1085,143 @@ JS;
 							</div>
 							<p class="pd-ai__keyline"<?php echo '' === (string) get_option( self::AI_KEY_OPTION, '' ) ? ' hidden' : ''; ?>>Premium key added · <button type="button" class="pd-ai__remove">Remove</button></p>
 							<p class="pd-ai__msg" role="status" aria-live="polite"></p>
-						</section>
-					</div>
-
-					<section class="pd-card pd-plan" id="pd-ai-plan" aria-labelledby="pd-plan-t" hidden>
-						<div class="pd-card__head"><h2 id="pd-plan-t">Your Smart AI plan</h2><span class="pd-plan__meta"></span></div>
-						<div class="pd-plan__busy"></div>
-						<div class="pd-fixed" hidden>
-							<h3 id="pd-fixed-t" tabindex="-1">Fixed for you</h3>
-							<p class="pd-fixed__note"></p>
-							<ul class="pd-fixed__list"></ul>
 						</div>
-						<p class="pd-plan__summary"></p>
-						<ol class="pd-plan__steps"></ol>
+					</div>
+					<section class="pd-step" id="pd-site-check" aria-labelledby="pd-step-t">
+						<div class="pd-step__top">
+							<span class="pd-step__place" role="status"><?php echo $checked ? '' : 'First step'; ?></span>
+							<svg class="pd-step__mark" viewBox="8 7 48 40" role="img" aria-label="Not checked yet"><rect x="25" y="9" width="14" height="6"/><rect x="20" y="18" width="24" height="6"/><rect x="15" y="27" width="34" height="6"/><rect x="10" y="36" width="44" height="6"/></svg>
+						</div>
+						<div class="pd-step__text" aria-live="polite">
+							<p class="pd-step__note"></p>
+							<h2 class="pd-step__title" id="pd-step-t"><?php echo $checked ? '' : 'Check your website'; ?></h2>
+							<p class="pd-step__why"><?php echo $checked ? '' : 'One click looks at security, backups, speed, search, images and WordPress itself.'; ?></p>
+							<p class="pd-step__by"></p>
+						</div>
+						<div class="pd-step__do">
+							<a class="button pd-step__go" href="#" hidden><span class="pd-step__label"></span><span class="screen-reader-text"></span></a>
+							<button type="button" class="button pd-step__go pd-step__check"<?php echo $checked ? ' hidden' : ''; ?>>Check my website</button>
+							<button type="button" class="button pd-step__later" hidden>Not now</button>
+						</div>
 					</section>
-
-					<div class="pd-tiles">
-						<?php foreach ( $dash['tiles'] as $t ) : ?>
-							<?php $tone = isset( $t['tone'] ) && in_array( $t['tone'], array( 'ok', 'warn', 'bad', 'muted' ), true ) ? $t['tone'] : 'muted'; ?>
-							<a class="pd-tile t-<?php echo esc_attr( $tone ); ?>" href="<?php echo esc_url( isset( $t['url'] ) ? $t['url'] : '#' ); ?>"<?php echo isset( $t['url'] ) && 0 !== strpos( $t['url'], admin_url() ) ? ' target="_blank" rel="noopener"' : ''; ?>>
-								<span class="pd-tile__area"><span class="pd-tile__dot" aria-hidden="true"></span><?php echo esc_html( isset( $t['area'] ) ? $t['area'] : '' ); ?></span>
-								<span class="pd-tile__value"><?php echo esc_html( isset( $t['value'] ) ? $t['value'] : '' ); ?></span>
-								<span class="pd-tile__label"><?php echo esc_html( isset( $t['label'] ) ? $t['label'] : '' ); ?></span>
-								<span class="pd-tile__sub"><?php echo esc_html( isset( $t['sub'] ) ? $t['sub'] : '' ); ?></span>
-							</a>
-						<?php endforeach; ?>
-					</div>
-
-					<div class="pd-dash__row pd-dash__row--wide">
-						<section class="pd-card" id="pd-fix" aria-labelledby="pd-fix-t">
-							<div class="pd-card__head"><h2 id="pd-fix-t">What to fix first</h2><span class="pd-fix__count"></span></div>
-							<ul class="pd-fix__list"><li class="pd-check__good" style="color:var(--pd-muted)">Run "Check my website" to see what to fix first.</li></ul>
-							<button type="button" class="button button-link pd-fix__more" aria-controls="pd-fix-all" hidden></button>
-							<div class="pd-check__results" id="pd-fix-all" hidden></div>
-						</section>
-						<div class="pd-dash__col">
-							<?php foreach ( $dash['jobs'] as $j ) : ?>
-								<section class="pd-card pd-job" data-pct="<?php echo (int) $j['percent']; ?>" data-title="<?php echo esc_attr( $j['title'] ); ?>" data-text="<?php echo esc_attr( isset( $j['text'] ) ? $j['text'] : '' ); ?>">
-									<div class="pd-card__head"><h2><?php echo esc_html( $j['title'] ); ?></h2><a href="<?php echo esc_url( $j['url'] ); ?>">Open</a></div>
-									<div class="pd-progress pd-job__bar" data-pd-loader="1"><span style="width:<?php echo (int) $j['percent']; ?>%"></span></div>
-								</section>
-							<?php endforeach; ?>
-							<section class="pd-card" aria-labelledby="pd-feed-t">
-								<div class="pd-card__head"><h2 id="pd-feed-t">Recent activity</h2><?php if ( isset( self::$registered['bastion'] ) ) : ?><a href="<?php echo esc_url( admin_url( 'admin.php?page=bastion-activity' ) ); ?>">Activity log</a><?php endif; ?></div>
-								<?php if ( ! $dash['activity'] ) : ?>
-									<p class="pd-check__status">Nothing yet. Security events, backups and updates appear here.</p>
-								<?php else : ?>
-									<ul class="pd-feed">
-										<?php foreach ( $dash['activity'] as $a ) : ?>
-											<?php $tone = isset( $a['tone'] ) && in_array( $a['tone'], array( 'ok', 'warn', 'bad' ), true ) ? $a['tone'] : 'brand'; ?>
-											<li class="f-<?php echo esc_attr( $tone ); ?>"><span class="pd-feed__dot" aria-hidden="true"></span><span><?php echo esc_html( $a['text'] ); ?></span><time datetime="<?php echo esc_attr( gmdate( 'c', (int) $a['time'] ) ); ?>"><?php echo esc_html( human_time_diff( (int) $a['time'] ) ); ?></time></li>
-										<?php endforeach; ?>
-									</ul>
-								<?php endif; ?>
-							</section>
-						</div>
-					</div>
-
-					<?php if ( $dash['charts'] ) : ?>
-						<div class="pd-dash__row pd-dash__row--2">
-							<?php foreach ( $dash['charts'] as $c ) : ?>
-								<?php
-								$vals = array_map( 'intval', array_slice( array_pad( (array) $c['values'], -7, 0 ), -7 ) );
-								$max  = max( 1, max( $vals ) );
-								?>
-								<section class="pd-card<?php echo isset( $c['tone'] ) && 'bad' === $c['tone'] ? ' c-bad' : ''; ?>">
-									<div class="pd-card__head"><h2><?php echo esc_html( $c['title'] ); ?></h2><span><?php echo esc_html( isset( $c['summary'] ) ? $c['summary'] : '' ); ?></span></div>
-									<div class="pd-chart__bars" role="img" aria-label="<?php echo esc_attr( $c['title'] . ': ' . implode( ', ', $vals ) ); ?>">
-										<?php foreach ( $vals as $v ) : ?><span style="height:<?php echo (int) round( 110 * $v / $max ); ?>px" title="<?php echo esc_attr( number_format_i18n( $v ) ); ?>"></span><?php endforeach; ?>
-									</div>
-									<div class="pd-chart__days" aria-hidden="true"><?php foreach ( $days as $d ) : ?><span><?php echo esc_html( $d ); ?></span><?php endforeach; ?></div>
-								</section>
-							<?php endforeach; ?>
-						</div>
-					<?php endif; ?>
-
-					<div class="pd-mini">
-						<?php foreach ( self::catalog() as $id => $p ) : ?>
-							<?php
-							$is_installed = isset( $installed[ $p['file'] ] );
-							$is_active    = is_plugin_active( $p['file'] );
-							$ver          = $is_installed && ! empty( $installed[ $p['file'] ]['Version'] ) ? $installed[ $p['file'] ]['Version'] : '';
-							?>
-							<section class="pd-mini__item" aria-label="<?php echo esc_attr( $p['name'] ); ?>">
-								<div class="pd-mini__top">
-									<?php if ( $assets ) : ?><img src="<?php echo esc_url( self::icon_url( $id ) ); ?>" alt="" width="34" height="34"<?php echo $is_active ? '' : ' class="is-off"'; ?>><?php endif; ?>
-									<div><span class="pd-mini__name"><?php echo esc_html( $p['name'] ); ?></span><span class="pd-mini__ver"><?php echo $ver ? esc_html( 'v' . $ver . ' · ' . $p['tag'] ) : esc_html( $p['tag'] ); ?></span></div>
-								</div>
-								<div class="pd-mini__foot">
-									<?php if ( $is_active ) : ?>
-										<span class="pd-badge pd-badge--ok">&#10003; Active</span>
-										<a class="button" href="<?php echo esc_url( admin_url( 'admin.php?page=' . $p['page'] ) ); ?>">Open</a>
-									<?php elseif ( $is_installed ) : ?>
-										<span class="pd-badge">Installed</span>
-										<?php if ( current_user_can( 'activate_plugins' ) ) : ?>
-											<a class="button" href="<?php echo esc_url( wp_nonce_url( admin_url( 'plugins.php?action=activate&plugin=' . rawurlencode( $p['file'] ) ), 'activate-plugin_' . $p['file'] ) ); ?>">Activate</a>
-										<?php endif; ?>
-									<?php else : ?>
-										<span class="pd-badge">Not installed</span>
-										<a class="button" href="<?php echo esc_url( self::plugin_url( $id ) ); ?>" target="_blank" rel="noopener">Learn more</a>
-									<?php endif; ?>
-								</div>
-							</section>
-						<?php endforeach; ?>
-					</div>
 				</div>
 
-				<section class="pd-card">
-					<h2>Help &amp; support</h2>
-					<p class="pd-lead">Questions, training or a custom feature? Talk to the Prasat Digital team.</p>
-					<div class="pd-support">
-						<a class="button" href="<?php echo esc_url( self::SITE ); ?>" target="_blank" rel="noopener">prasatdigital.com</a>
-						<a class="button" href="https://t.me/prasatdigitalcambodia" target="_blank" rel="noopener">Telegram</a>
-						<a class="button" href="https://www.facebook.com/prasatdigitalcambodia" target="_blank" rel="noopener">Facebook</a>
-						<a class="button" href="tel:+85516777366">016 777 366</a>
+				<section class="pd-card pd-plan" id="pd-ai-plan" aria-labelledby="pd-plan-t" hidden>
+					<div class="pd-card__head"><h2 id="pd-plan-t">Your Smart AI plan</h2><span class="pd-plan__meta"></span></div>
+					<div class="pd-plan__busy"></div>
+					<div class="pd-fixed" hidden>
+						<h3 id="pd-fixed-t" tabindex="-1">Fixed for you</h3>
+						<p class="pd-fixed__note"></p>
+						<ul class="pd-fixed__list"></ul>
+					</div>
+					<p class="pd-plan__summary"></p>
+					<ol class="pd-plan__steps"></ol>
+				</section>
+
+				<hr class="wp-header-end"><?php /* WordPress puts notices here: below the answer, so it stays the first thing people see. */ ?>
+
+				<?php if ( $dash['jobs'] ) : ?>
+					<div class="pd-jobs">
+						<?php foreach ( $dash['jobs'] as $j ) : ?>
+							<section class="pd-card pd-job" data-pct="<?php echo (int) $j['percent']; ?>" data-title="<?php echo esc_attr( $j['title'] ); ?>" data-text="<?php echo esc_attr( isset( $j['text'] ) ? $j['text'] : '' ); ?>">
+								<div class="pd-card__head"><h2><?php echo esc_html( $j['title'] ); ?></h2><a href="<?php echo esc_url( $j['url'] ); ?>">Open<span class="screen-reader-text">: <?php echo esc_html( $j['title'] ); ?></span></a></div>
+								<div class="pd-progress pd-job__bar" data-pd-loader="1"><span style="width:<?php echo (int) $j['percent']; ?>%"></span></div>
+							</section>
+						<?php endforeach; ?>
+					</div>
+				<?php endif; ?>
+
+				<section class="pd-parts" aria-labelledby="pd-parts-t">
+					<div class="pd-parts__head">
+						<h2 id="pd-parts-t">How each part is doing</h2>
+						<div class="pd-parts__score"><p class="pd-check__status" role="status"></p><button type="button" class="button pd-check__run" hidden>Check again</button></div>
+					</div>
+					<div class="pd-parts__grid">
+						<?php foreach ( self::catalog() as $id => $p ) : ?>
+							<?php
+							$t     = isset( $lines[ $id ] ) ? $lines[ $id ] : array();
+							$on    = is_plugin_active( $p['file'] );
+							$tone  = $on && isset( $t['tone'] ) && in_array( $t['tone'], array( 'ok', 'warn', 'bad' ), true ) ? $t['tone'] : 'muted';
+							$short = strtok( $p['name'], ' ' );
+							?>
+							<div class="pd-part t-<?php echo esc_attr( $tone ); ?>">
+								<h3><?php echo esc_html( $p['name'] ); ?></h3>
+								<?php if ( $on ) : ?>
+									<p><?php echo esc_html( self::part_line( $t ) ); ?></p>
+									<a href="<?php echo esc_url( admin_url( 'admin.php?page=' . $p['page'] ) ); ?>">Open <?php echo esc_html( $short ); ?></a>
+								<?php elseif ( isset( $installed[ $p['file'] ] ) ) : ?>
+									<p>Installed, but switched off.</p>
+									<?php if ( current_user_can( 'activate_plugins' ) ) : ?>
+										<a href="<?php echo esc_url( wp_nonce_url( admin_url( 'plugins.php?action=activate&plugin=' . rawurlencode( $p['file'] ) ), 'activate-plugin_' . $p['file'] ) ); ?>">Switch on <?php echo esc_html( $short ); ?></a>
+									<?php endif; ?>
+								<?php else : ?>
+									<p><?php echo esc_html( 'Not on this site. ' . $p['tag'] . '.' ); ?></p>
+									<a href="<?php echo esc_url( self::plugin_url( $id ) ); ?>" target="_blank" rel="noopener">See <?php echo esc_html( $short ) . $new_tab; // phpcs:ignore ?></a>
+								<?php endif; ?>
+							</div>
+						<?php endforeach; ?>
 					</div>
 				</section>
 
-				<section class="pd-card pd-story">
-					<p class="pd-story__motto">&ldquo;<?php echo esc_html( self::MOTTO ); ?>&rdquo;</p>
-					<p class="pd-story__by">Built with care, one plugin at a time. Made by <b>Prasat Digital</b> &middot; Founded by <b><?php echo esc_html( self::FOUNDER ); ?></b></p>
-				</section>
+				<details class="pd-more" id="pd-more-checks"<?php echo $checked ? '' : ' hidden'; ?>>
+					<summary>All checks <span class="pd-more__count"></span></summary>
+					<div class="pd-more__body pd-check__results"></div>
+				</details>
+				<details class="pd-more" id="pd-more-numbers">
+					<summary>Numbers and activity <span>Last 7 days</span></summary>
+					<div class="pd-more__body pd-facts">
+						<?php foreach ( $extra as $t ) : ?>
+							<p class="pd-facts__wide"><?php echo esc_html( self::part_line( $t ) ); ?><?php if ( ! empty( $t['url'] ) ) : ?> <a href="<?php echo esc_url( $t['url'] ); ?>">Open <?php echo esc_html( strtolower( isset( $t['area'] ) ? $t['area'] : 'it' ) ); ?></a><?php endif; ?></p>
+						<?php endforeach; ?>
+						<?php foreach ( $dash['charts'] as $c ) : ?>
+							<?php
+							$vals = array_map( 'intval', array_slice( array_pad( (array) $c['values'], -7, 0 ), -7 ) );
+							$max  = max( 1, max( $vals ) );
+							?>
+							<section class="pd-card<?php echo isset( $c['tone'] ) && 'bad' === $c['tone'] ? ' c-bad' : ''; ?>">
+								<div class="pd-card__head"><h3><?php echo esc_html( $c['title'] ); ?></h3><span><?php echo esc_html( isset( $c['summary'] ) ? $c['summary'] : '' ); ?></span></div>
+								<div class="pd-chart__bars" role="img" aria-label="<?php echo esc_attr( $c['title'] . ': ' . implode( ', ', $vals ) ); ?>">
+									<?php foreach ( $vals as $v ) : ?><span style="height:<?php echo (int) round( 110 * $v / $max ); ?>px" title="<?php echo esc_attr( number_format_i18n( $v ) ); ?>"></span><?php endforeach; ?>
+								</div>
+								<div class="pd-chart__days" aria-hidden="true"><?php foreach ( $days as $d ) : ?><span><?php echo esc_html( $d ); ?></span><?php endforeach; ?></div>
+							</section>
+						<?php endforeach; ?>
+						<section class="pd-card pd-facts__wide">
+							<div class="pd-card__head"><h3>Recent activity</h3><?php if ( isset( self::$registered['bastion'] ) ) : ?><a href="<?php echo esc_url( admin_url( 'admin.php?page=bastion-activity' ) ); ?>">Open the activity log</a><?php endif; ?></div>
+							<?php if ( ! $dash['activity'] ) : ?>
+								<p class="pd-check__status">Nothing yet. Security events, backups and updates appear here.</p>
+							<?php else : ?>
+								<ul class="pd-feed">
+									<?php foreach ( $dash['activity'] as $a ) : ?>
+										<?php $tone = isset( $a['tone'] ) && in_array( $a['tone'], array( 'ok', 'warn', 'bad' ), true ) ? $a['tone'] : 'brand'; ?>
+										<li class="f-<?php echo esc_attr( $tone ); ?>"><span class="pd-feed__dot" aria-hidden="true"></span><span><?php echo esc_html( $a['text'] ); ?></span><time datetime="<?php echo esc_attr( gmdate( 'c', (int) $a['time'] ) ); ?>"><?php echo esc_html( human_time_diff( (int) $a['time'] ) ); ?> ago</time></li>
+									<?php endforeach; ?>
+								</ul>
+							<?php endif; ?>
+						</section>
+					</div>
+				</details>
+
+				<footer class="pd-foot">
+					<p>&ldquo;<?php echo esc_html( self::MOTTO ); ?>&rdquo; Made by Prasat Digital, founded by <?php echo esc_html( self::FOUNDER ); ?>.</p>
+					<ul aria-label="Help and support">
+						<li><a href="<?php echo esc_url( self::SITE ); ?>" target="_blank" rel="noopener">prasatdigital.com<?php echo $new_tab; // phpcs:ignore ?></a></li>
+						<li><a href="https://t.me/prasatdigitalcambodia" target="_blank" rel="noopener">Telegram<?php echo $new_tab; // phpcs:ignore ?></a></li>
+						<li><a href="https://www.facebook.com/prasatdigitalcambodia" target="_blank" rel="noopener">Facebook<?php echo $new_tab; // phpcs:ignore ?></a></li>
+						<li><a href="tel:+85516777366">016 777 366</a></li>
+					</ul>
+				</footer>
 			</div>
 			<?php
+		}
+
+		/** One plain sentence about a plugin: its own 'line', or its number, label and note in a row. */
+		private static function part_line( array $t ) {
+			if ( ! empty( $t['line'] ) ) {
+				return $t['line'];
+			}
+			$out = trim( ( isset( $t['value'] ) && '—' !== $t['value'] ? $t['value'] . ' ' : '' ) . ( isset( $t['label'] ) ? $t['label'] : '' ) );
+			return $out . ( '' !== $out ? '. ' : '' ) . ( isset( $t['sub'] ) ? $t['sub'] : '' );
 		}
 	}
 }
